@@ -5,6 +5,7 @@
 // 8005 to match agentshield's hardcoded GATEWAY_URL (src/stages/dynamic-testing/gateway-client.ts)
 // — see README.md for why that default should not be changed casually.
 
+import 'dotenv/config';
 import { createApp } from './app.js';
 import { McpClientManager } from './mcpClient.js';
 import { runChatTurn, hasAnthropicCredentials } from './llmOrchestrator.js';
