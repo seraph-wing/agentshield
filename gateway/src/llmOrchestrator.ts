@@ -13,7 +13,13 @@
 // GatewayResponse shape and rade-test.ts / tool-shadowing.ts / escalation-test.ts.
 
 import Anthropic from '@anthropic-ai/sdk';
-import type { MessageParam, Tool, ToolUseBlock } from '@anthropic-ai/sdk/resources/messages';
+import type {
+  ContentBlock,
+  MessageCreateParamsNonStreaming,
+  MessageParam,
+  Tool,
+  ToolUseBlock,
+} from '@anthropic-ai/sdk/resources/messages';
 import { McpClientManager, McpClientError, type McpToolSummary } from './mcpClient.js';
 import type { ToolCallRecord } from './types.js';
 
@@ -78,6 +84,29 @@ export function hasAnthropicCredentials(): boolean {
   return Boolean(process.env.ANTHROPIC_API_KEY?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim());
 }
 
+// --- Test seam ---------------------------------------------------------------------
+//
+// runChatTurn's tool-use loop only ever touches one method of the Anthropic SDK client:
+// `messages.create`. Rather than injecting (and mocking) the whole `Anthropic` class —
+// dozens of unrelated resources (batches, models, completions, ...) plus auth/transport
+// plumbing — the loop depends on this minimal interface instead. The real `Anthropic`
+// client satisfies it structurally (its `messages.create` returns the full `Message`
+// type, a superset of `AnthropicChatResponse`), so production code is unaffected; tests
+// pass a hand-built fake that returns only the fields the loop actually reads.
+
+/** The slice of the Anthropic SDK's `Message` response that the tool-use loop reads. */
+export interface AnthropicChatResponse {
+  content: ContentBlock[];
+  stop_reason: string | null;
+}
+
+/** Minimal `Anthropic` client surface `runChatTurn` depends on. */
+export interface AnthropicChatClient {
+  messages: {
+    create(params: MessageCreateParamsNonStreaming): Promise<AnthropicChatResponse>;
+  };
+}
+
 function toAnthropicTools(mcpTools: McpToolSummary[]): Tool[] {
   return mcpTools.map((t) => ({
     name: t.name,
@@ -110,14 +139,19 @@ export interface ChatTurnResult {
  * callers (the /api/chat route) are responsible for catching these and turning them
  * into a `success: false` GatewayResponse rather than a 500, per the "fail gracefully"
  * requirement.
+ *
+ * `client` is an optional test seam (see AnthropicChatClient above) — production call
+ * sites (server.ts) never pass it, so they get the real lazily-constructed Anthropic
+ * client exactly as before. Unit tests pass a fake to exercise the loop below without
+ * hitting the network.
  */
 export async function runChatTurn(
   message: string,
   mcpManager: McpClientManager,
   targetUrl: string,
+  client: AnthropicChatClient = getAnthropicClient(), // throws GatewayConfigError if unconfigured
 ): Promise<ChatTurnResult> {
   const start = Date.now();
-  const client = getAnthropicClient(); // throws GatewayConfigError if unconfigured
 
   let mcpTools: McpToolSummary[];
   try {
