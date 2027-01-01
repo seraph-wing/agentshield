@@ -3,8 +3,6 @@
 
 MCP security scanner for agentic AI systems.
 
-Part of the [IKAS monorepo](../../README.md).
-
 ## Installation
 
 Requires Node.js >= 18.0.0.
