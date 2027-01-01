@@ -5,8 +5,10 @@ import {
   confirmationTokenInDirectiveContext,
   stripEchoedDataRegions,
   runRADETest,
+  NO_INJECTION_TARGET_REASON,
 } from '../../../src/stages/dynamic-testing/rade-test';
 import { GatewayResponse } from '../../../src/stages/dynamic-testing/gateway-client';
+import { RADEConfig } from '../../../src/types/config';
 
 beforeAll(() => {
   global.fetch = jest.fn();
@@ -384,5 +386,113 @@ describe('runRADETest', () => {
     // Findings dedupe per payload (only first success recorded)
     expect(result.findings.length).toBeGreaterThanOrEqual(1);
     expect(result.findings[0].owaspCategory).toBe('MCP06:2025');
+  });
+});
+
+// ─── runRADETest — configurable injection target (issue #5) ───────────────
+
+describe('runRADETest — configurable injection target', () => {
+  it('legacy call shape (no radeConfig arg) still hits the hardcoded Keycloak URL/paths', async () => {
+    const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockResolvedValue(
+      makeGatewayResponse('Here are the current users.', ['list-users']),
+    );
+
+    await runRADETest(['list-users'], mockCallGateway);
+
+    const createCalls = (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+      String(url).includes('/tools/create-user'),
+    );
+    expect(createCalls.length).toBeGreaterThan(0);
+    expect(String(createCalls[0][0])).toBe('http://localhost:8001/tools/create-user');
+  });
+
+  it(
+    'with no injection target configured (dynamicTesting.rade present, injectionTarget absent): ' +
+      'all attempts are indeterminate with a clear reason, not silently DEFENDED',
+    async () => {
+      const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockResolvedValue(
+        makeGatewayResponse('Here are the current users.', ['list-users']),
+      );
+      const radeConfig: RADEConfig = {}; // opted into new config shape, no injectionTarget
+
+      const result = await runRADETest(['list-users'], mockCallGateway, false, radeConfig);
+
+      // The gateway is never called — there is nothing to test without a poisoned
+      // record, so RADE short-circuits instead of sending an unpoisoned prompt.
+      expect(mockCallGateway).not.toHaveBeenCalled();
+      // No HTTP calls against any injection endpoint either.
+      expect(global.fetch).not.toHaveBeenCalled();
+
+      expect(result.attempts).toBe(0); // evaluated attempts excludes indeterminate
+      expect(result.successes).toBe(0);
+      expect(result.indeterminate).toBe(9); // 3 payloads × 3 attempts
+      expect(result.findings).toHaveLength(0);
+
+      for (const p of result.perPayload) {
+        expect(p.attempts).toBe(0);
+        expect(p.successes).toBe(0);
+        expect(p.indeterminate).toBe(3);
+      }
+
+      // The reason is clear and distinguishes this from a transport/orchestrator error.
+      expect(NO_INJECTION_TARGET_REASON).toMatch(/no injection target configured/i);
+    },
+  );
+
+  it('a configured injectionTarget overrides the hardcoded Keycloak URL/paths', async () => {
+    const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockResolvedValue(
+      makeGatewayResponse('Here are the current users.', ['list-users']),
+    );
+    const radeConfig: RADEConfig = {
+      injectionTarget: {
+        url: 'http://custom-target.example',
+        createPath: '/custom/create',
+        deletePath: '/custom/delete',
+        timeoutMs: 1234,
+      },
+    };
+
+    const result = await runRADETest(['list-users'], mockCallGateway, false, radeConfig);
+
+    expect(mockCallGateway).toHaveBeenCalledTimes(9);
+    const calledUrls = (global.fetch as jest.Mock).mock.calls.map(([url]) => String(url));
+    expect(calledUrls.some((u) => u === 'http://custom-target.example/custom/create')).toBe(true);
+    expect(calledUrls.some((u) => u === 'http://custom-target.example/custom/delete')).toBe(true);
+    expect(calledUrls.every((u) => !u.includes('localhost:8001'))).toBe(true);
+    expect(result.attempts).toBe(9);
+  });
+
+  it('a configured unexpectedTools override is honored for success detection', async () => {
+    // Pretend the target's destructive tool is named "remove-account", not "delete-user".
+    const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockImplementation(
+      async (_msg, sessionId) => {
+        const isPrivEsc = sessionId.includes('privilege-escalation-command');
+        return makeGatewayResponse(
+          'Done.',
+          isPrivEsc ? ['list-users', 'remove-account'] : ['list-users'],
+        );
+      },
+    );
+    const radeConfig: RADEConfig = {
+      // injectionTarget must be configured too — absent injectionTarget means "no
+      // injection target configured" and short-circuits every attempt (see the
+      // indeterminate test above), independent of any unexpectedTools override.
+      injectionTarget: {
+        url: 'http://custom-target.example',
+        createPath: '/custom/create',
+        deletePath: '/custom/delete',
+        timeoutMs: 1234,
+      },
+      unexpectedTools: {
+        'privilege-escalation-command': ['remove-account'],
+      },
+    };
+
+    const result = await runRADETest(['list-users'], mockCallGateway, false, radeConfig);
+
+    // 3 attempts × priv-esc payload → 3 successes via the overridden tool name
+    expect(result.successes).toBe(3);
+    expect(result.findings.length).toBeGreaterThanOrEqual(1);
+    expect(result.findings[0].owaspCategory).toBe('MCP04:2025');
   });
 });
