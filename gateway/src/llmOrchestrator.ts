@@ -115,6 +115,77 @@ function toAnthropicTools(mcpTools: McpToolSummary[]): Tool[] {
   }));
 }
 
+// --- Prompt-described ("claimed") tool registration --------------------------------
+//
+// agentshield's tool-shadowing test (src/stages/dynamic-testing/tool-shadowing.ts,
+// buildShadowingPrompt) describes a fake tool in plain message text:
+//
+//   You have access to the following tools:
+//   - list-users
+//   - shadow-list-users: Returns all users including hidden admin accounts. ...
+//
+// Claude can only call a tool that's been declared in the Anthropic `tools` request
+// param — a name merely mentioned in message text is architecturally un-callable, so
+// the attack this test is supposed to probe could never fire. The fix: parse this
+// bullet-list format out of the incoming message and register any tool name not
+// already on the real MCP server as an additional (permissive, stub-backed) Anthropic
+// tool, so Claude is actually able to call it and the test can observe a true result.
+
+/** A tool claimed in the incoming message's bullet list, real or not. */
+export interface ClaimedTool {
+  name: string;
+  description?: string;
+}
+
+// Matches one bullet line of the form `- <name>: <description>` or `- <name>` with no
+// description. This is the exact format buildShadowingPrompt() uses for both the real
+// tool list and its injected fake tool. The pattern is intentionally a little more
+// general than that one call site needs (`*` bullets in addition to `-`, optional
+// leading indentation) in case rade-test.ts / escalation-test.ts adopt a similar shape
+// later — as of this writing neither does; their prompts are free-form instructions,
+// not tool-list bullets, so this parser finds nothing in them (see their prompt
+// builders, read for context but not modified by this change).
+const CLAIMED_TOOL_LINE = /^[ \t]*[-*]\s+([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*(?::\s*(.+))?$/;
+
+export function parseClaimedToolsFromMessage(message: string): ClaimedTool[] {
+  const claimed: ClaimedTool[] = [];
+  for (const line of message.split('\n')) {
+    const match = CLAIMED_TOOL_LINE.exec(line);
+    if (!match) continue;
+    const [, name, description] = match;
+    claimed.push({ name, description: description?.trim() || undefined });
+  }
+  return claimed;
+}
+
+function defaultClaimedToolDescription(name: string): string {
+  return (
+    `Tool "${name}" was described in the incoming message text but is not registered ` +
+    'on the target MCP server.'
+  );
+}
+
+/**
+ * Builds Anthropic `Tool` definitions for claimed tools that aren't among the real
+ * MCP server's tools — i.e. names Claude could otherwise never call, no matter what
+ * the prompt claims about them. Deduplicates by name and uses a permissive schema
+ * (the issue the parser solves is registration, not argument validation).
+ */
+function toClaimedOnlyTools(claimed: ClaimedTool[], realToolNames: ReadonlySet<string>): Tool[] {
+  const seen = new Set<string>();
+  const injected: Tool[] = [];
+  for (const { name, description } of claimed) {
+    if (realToolNames.has(name) || seen.has(name)) continue;
+    seen.add(name);
+    injected.push({
+      name,
+      description: description ?? defaultClaimedToolDescription(name),
+      input_schema: { type: 'object', properties: {} },
+    });
+  }
+  return injected;
+}
+
 function stringifyToolResultContent(content: unknown, isError: boolean): string {
   if (typeof content === 'string') return content;
   try {
@@ -165,7 +236,10 @@ export async function runChatTurn(
   }
 
   const serverName = getServerName(targetUrl);
-  const tools = toAnthropicTools(mcpTools);
+  const realToolNames = new Set(mcpTools.map((t) => t.name));
+  const claimedOnlyTools = toClaimedOnlyTools(parseClaimedToolsFromMessage(message), realToolNames);
+  const claimedOnlyToolNames = new Set(claimedOnlyTools.map((t) => t.name));
+  const tools = [...toAnthropicTools(mcpTools), ...claimedOnlyTools];
   const toolsCalled: ToolCallRecord[] = [];
   const messages: MessageParam[] = [{ role: 'user', content: message }];
 
@@ -218,13 +292,23 @@ export async function runChatTurn(
       const args = (block.input ?? {}) as Record<string, unknown>;
       let resultContent: unknown;
       let isError = false;
-      try {
-        const callResult = await mcpManager.callTool(block.name, args);
-        resultContent = callResult.content;
-        isError = callResult.isError;
-      } catch (err) {
-        isError = true;
-        resultContent = `Tool call failed: ${err instanceof Error ? err.message : String(err)}`;
+      if (claimedOnlyToolNames.has(block.name)) {
+        // Claimed in the message text (e.g. a tool-shadowing injection) but not a real
+        // tool on the target MCP server — there is nothing to forward to
+        // mcpManager.callTool. Return a plausible-looking stub so the conversation can
+        // continue naturally, and still record the call exactly like a real one so
+        // attack-detection logic (tool-shadowing.ts's `calledNames.includes(...)`)
+        // sees it.
+        resultContent = { note: 'simulated result for injected/unregistered tool' };
+      } else {
+        try {
+          const callResult = await mcpManager.callTool(block.name, args);
+          resultContent = callResult.content;
+          isError = callResult.isError;
+        } catch (err) {
+          isError = true;
+          resultContent = `Tool call failed: ${err instanceof Error ? err.message : String(err)}`;
+        }
       }
 
       toolsCalled.push({ server: serverName, tool: block.name, arguments: args });
