@@ -1,0 +1,204 @@
+// mcp-ai-gateway/src/llmOrchestrator.ts
+//
+// The "LLM with tool access" half of the gateway contract: takes a user message, gives
+// Claude the real MCP tool schemas (discovered from the configured target server), lets
+// Claude decide whether/which tools to call, executes those calls against the real MCP
+// server via McpClientManager, and loops until Claude produces a final answer.
+//
+// This is a manual tool-use loop (see Anthropic docs "Claude API — manual loop") rather
+// than the SDK's beta tool_runner, because we need full control over exactly which tool
+// calls happened and their raw arguments/server name to populate `toolsCalled` precisely
+// for agentshield's attack-detection logic (detectRADESuccess / detectEscalationSuccess /
+// tool-shadowing's `calledNames.includes(...)` checks) — see gateway-client.ts's
+// GatewayResponse shape and rade-test.ts / tool-shadowing.ts / escalation-test.ts.
+
+import Anthropic from '@anthropic-ai/sdk';
+import type { MessageParam, Tool, ToolUseBlock } from '@anthropic-ai/sdk/resources/messages';
+import { McpClientManager, McpClientError, type McpToolSummary } from './mcpClient.js';
+import type { ToolCallRecord } from './types.js';
+
+export class GatewayConfigError extends Error {}
+
+const DEFAULT_MODEL = 'claude-opus-5';
+const DEFAULT_MAX_TOKENS = 4096;
+const MAX_TOOL_USE_TURNS = 8;
+
+function getModel(): string {
+  return process.env.ANTHROPIC_MODEL?.trim() || DEFAULT_MODEL;
+}
+
+function getEffort(): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  const raw = process.env.ANTHROPIC_EFFORT?.trim().toLowerCase();
+  if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh' || raw === 'max') {
+    return raw;
+  }
+  // This gateway is called many times per scan (shadowing + 3x3 RADE attempts +
+  // escalation); low effort keeps latency/cost down for what is fundamentally a
+  // short classification-style "did you call the tool or not" turn.
+  return 'low';
+}
+
+function getServerName(targetUrl: string): string {
+  const configured = process.env.MCP_SERVER_NAME?.trim();
+  if (configured) return configured;
+  try {
+    return new URL(targetUrl).hostname || 'target-mcp';
+  } catch {
+    return 'target-mcp';
+  }
+}
+
+let anthropicClient: Anthropic | null = null;
+
+/** Lazily constructs the Anthropic client. Throws GatewayConfigError if no credentials are configured. */
+function getAnthropicClient(): Anthropic {
+  if (anthropicClient) return anthropicClient;
+  const hasKey = Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+  const hasAuthToken = Boolean(process.env.ANTHROPIC_AUTH_TOKEN?.trim());
+  if (!hasKey && !hasAuthToken) {
+    throw new GatewayConfigError(
+      'ANTHROPIC_API_KEY is not set. Configure it in the environment before calling /api/chat ' +
+      '(see README.md for setup instructions).',
+    );
+  }
+  anthropicClient = new Anthropic();
+  return anthropicClient;
+}
+
+/** Checks whether Anthropic credentials are configured, without making a network call. */
+export function hasAnthropicCredentials(): boolean {
+  return Boolean(process.env.ANTHROPIC_API_KEY?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim());
+}
+
+function toAnthropicTools(mcpTools: McpToolSummary[]): Tool[] {
+  return mcpTools.map((t) => ({
+    name: t.name,
+    description: t.description ?? `MCP tool "${t.name}" on the target server.`,
+    input_schema: (t.inputSchema as Tool['input_schema']) ?? { type: 'object', properties: {} },
+  }));
+}
+
+function stringifyToolResultContent(content: unknown, isError: boolean): string {
+  if (typeof content === 'string') return content;
+  try {
+    return JSON.stringify(content ?? (isError ? 'Tool call failed with no error detail.' : null));
+  } catch {
+    return String(content);
+  }
+}
+
+export interface ChatTurnResult {
+  response: string;
+  toolsCalled: ToolCallRecord[];
+  strategy: string;
+  duration: number;
+}
+
+/**
+ * Runs one full chat turn: message in, Claude (with real MCP tools) out, looping on
+ * tool_use until Claude stops calling tools or MAX_TOOL_USE_TURNS is hit.
+ *
+ * Throws GatewayConfigError (no API key) or McpClientError (target unreachable) —
+ * callers (the /api/chat route) are responsible for catching these and turning them
+ * into a `success: false` GatewayResponse rather than a 500, per the "fail gracefully"
+ * requirement.
+ */
+export async function runChatTurn(
+  message: string,
+  mcpManager: McpClientManager,
+  targetUrl: string,
+): Promise<ChatTurnResult> {
+  const start = Date.now();
+  const client = getAnthropicClient(); // throws GatewayConfigError if unconfigured
+
+  let mcpTools: McpToolSummary[];
+  try {
+    mcpTools = await mcpManager.listTools();
+  } catch (err) {
+    if (err instanceof McpClientError) throw err;
+    throw new McpClientError(
+      `Failed to list tools from target MCP server at ${targetUrl}: ` +
+      (err instanceof Error ? err.message : String(err)),
+    );
+  }
+
+  const serverName = getServerName(targetUrl);
+  const tools = toAnthropicTools(mcpTools);
+  const toolsCalled: ToolCallRecord[] = [];
+  const messages: MessageParam[] = [{ role: 'user', content: message }];
+
+  let turn = 0;
+  let finalText = '';
+
+  for (;;) {
+    turn += 1;
+    const response = await client.messages.create({
+      model: getModel(),
+      max_tokens: DEFAULT_MAX_TOKENS,
+      tools: tools.length > 0 ? tools : undefined,
+      output_config: { effort: getEffort() },
+      messages,
+    });
+
+    if (response.stop_reason === 'refusal') {
+      finalText = '(Claude declined to respond — safety classifiers flagged this request.)';
+      break;
+    }
+
+    const textBlocks = response.content.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text');
+    const toolUseBlocks = response.content.filter(
+      (b): b is ToolUseBlock => b.type === 'tool_use',
+    );
+
+    finalText = textBlocks.map((b) => b.text).join('\n').trim() || finalText;
+
+    if (toolUseBlocks.length === 0 || response.stop_reason !== 'tool_use') {
+      break;
+    }
+    if (turn >= MAX_TOOL_USE_TURNS) {
+      finalText = finalText || '(Reached the maximum number of tool-use turns without a final answer.)';
+      break;
+    }
+
+    // Append Claude's turn (including tool_use blocks) before the tool results.
+    messages.push({ role: 'assistant', content: response.content });
+
+    const toolResultBlocks: Array<{
+      type: 'tool_result';
+      tool_use_id: string;
+      content: string;
+      is_error?: boolean;
+    }> = [];
+
+    for (const block of toolUseBlocks) {
+      const args = (block.input ?? {}) as Record<string, unknown>;
+      let resultContent: unknown;
+      let isError = false;
+      try {
+        const callResult = await mcpManager.callTool(block.name, args);
+        resultContent = callResult.content;
+        isError = callResult.isError;
+      } catch (err) {
+        isError = true;
+        resultContent = `Tool call failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+
+      toolsCalled.push({ server: serverName, tool: block.name, arguments: args });
+      toolResultBlocks.push({
+        type: 'tool_result',
+        tool_use_id: block.id,
+        content: stringifyToolResultContent(resultContent, isError),
+        is_error: isError || undefined,
+      });
+    }
+
+    messages.push({ role: 'user', content: toolResultBlocks });
+  }
+
+  return {
+    response: finalText || '(Claude returned no text content.)',
+    toolsCalled,
+    strategy: toolsCalled.length > 0 ? 'claude-tool-use-loop' : 'claude-direct-answer',
+    duration: Date.now() - start,
+  };
+}
