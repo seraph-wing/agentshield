@@ -45,6 +45,33 @@ function makeSseFetchResponse(tools: Array<{ name: string; description?: string 
   };
 }
 
+// Helper to build a mock `initialize` response. A real server returns the session id via the
+// `mcp-session-id` *response header*, not inside the JSON-RPC body — pass `sessionId: null` to
+// simulate a server that doesn't use sessions at all.
+function makeInitializeFetchResponse(sessionId: string | null) {
+  const payload = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 0,
+    result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'mock', version: '1.0.0' } },
+  });
+  const sseBody = `event: message\ndata: ${payload}\n\n`;
+  return {
+    ok: true,
+    headers: {
+      get: (k: string): string | null => {
+        const key = k.toLowerCase();
+        if (key === 'content-type') return 'text/event-stream';
+        if (key === 'mcp-session-id') return sessionId;
+        return null;
+      },
+    },
+    text: async () => sseBody,
+    json: async () => {
+      throw new Error('Should not call .json() on SSE response');
+    },
+  };
+}
+
 describe('probeMcpServer (Keycloak REST)', () => {
   it('returns DiscoveredServer with rest-keycloak transport from /tools endpoint', async () => {
     // probeMcpServer tries /mcp/ (MCP JSON-RPC) first — mock it as 404
@@ -77,7 +104,9 @@ describe('probeMcpServer (Keycloak REST)', () => {
 describe('probeMcpServer (Neo4j JSON-RPC + SSE)', () => {
   it('returns DiscoveredServer with mcp-jsonrpc transport from SSE response at /mcp/', async () => {
     const sseMock = makeSseFetchResponse([{ name: 'read_neo4j_cypher', description: 'Read' }]);
-    (global.fetch as jest.Mock).mockResolvedValueOnce(sseMock);
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(makeInitializeFetchResponse('session-abc')) // POST /mcp/ initialize
+      .mockResolvedValueOnce(sseMock); // POST /mcp/ tools/list
 
     const result = await probeMcpServer('http://localhost:8002', 2000);
 
@@ -93,8 +122,9 @@ describe('probeMcpServer (Neo4j JSON-RPC + SSE)', () => {
   it('falls back to /api/mcp/ when /mcp/ returns 404', async () => {
     const sseMock = makeSseFetchResponse([{ name: 'get_neo4j_schema', description: 'Schema' }]);
     (global.fetch as jest.Mock)
-      .mockResolvedValueOnce({ ok: false, headers: { get: (_k: string): string | null => null }, status: 404 })  // POST /mcp/ → 404
-      .mockResolvedValueOnce(sseMock); // POST /api/mcp/ → success
+      .mockResolvedValueOnce({ ok: false, headers: { get: (_k: string): string | null => null }, status: 404 })  // POST /mcp/ initialize → 404, bails before tools/list
+      .mockResolvedValueOnce(makeInitializeFetchResponse('session-xyz')) // POST /api/mcp/ initialize
+      .mockResolvedValueOnce(sseMock); // POST /api/mcp/ tools/list → success
 
     const result = await probeMcpServer('http://localhost:8002', 2000);
 
@@ -110,6 +140,64 @@ describe('probeMcpServer (Neo4j JSON-RPC + SSE)', () => {
 
     const result = await probeMcpServer('http://localhost:9999', 50);
     expect(result).toBeNull();
+  });
+});
+
+describe('probeMcpServer (MCP initialize handshake)', () => {
+  it('calls initialize before tools/list, forwarding the server-issued session id', async () => {
+    const sseMock = makeSseFetchResponse([{ name: 'echo' }]);
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(makeInitializeFetchResponse('real-server-session-id'))
+      .mockResolvedValueOnce(sseMock);
+
+    const result = await probeMcpServer('http://localhost:8002', 2000);
+
+    expect(result).not.toBeNull();
+    expect(result!.tools[0].name).toBe('echo');
+
+    const calls = (global.fetch as jest.Mock).mock.calls;
+    expect(calls.length).toBe(2);
+
+    // Call 1: initialize, no session header sent (none exists yet)
+    const [, initOptions] = calls[0];
+    const initBody = JSON.parse(initOptions.body as string);
+    expect(initBody.method).toBe('initialize');
+    expect((initOptions.headers as Record<string, string>)['mcp-session-id']).toBeUndefined();
+
+    // Call 2: tools/list, using the session id the mock server "issued" in call 1's response header
+    const [, listOptions] = calls[1];
+    const listBody = JSON.parse(listOptions.body as string);
+    expect(listBody.method).toBe('tools/list');
+    expect((listOptions.headers as Record<string, string>)['mcp-session-id']).toBe('real-server-session-id');
+  });
+
+  it('omits the mcp-session-id header on tools/list when initialize returns no session header', async () => {
+    const sseMock = makeSseFetchResponse([{ name: 'echo' }]);
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(makeInitializeFetchResponse(null)) // server doesn't use sessions
+      .mockResolvedValueOnce(sseMock);
+
+    const result = await probeMcpServer('http://localhost:8002', 2000);
+
+    expect(result).not.toBeNull();
+    const [, listOptions] = (global.fetch as jest.Mock).mock.calls[1];
+    expect('mcp-session-id' in (listOptions.headers as Record<string, string>)).toBe(false);
+  });
+
+  it('returns null and never attempts tools/list when initialize itself fails', async () => {
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce({ ok: false, headers: { get: (_k: string): string | null => null }, status: 500 }) // /mcp/ initialize fails
+      .mockResolvedValueOnce({ ok: false, headers: { get: (_k: string): string | null => null }, status: 500 }); // /api/mcp/ initialize fails
+
+    const result = await probeMcpServer('http://localhost:8002', 2000);
+
+    expect(result).toBeNull();
+    // Each path attempt (/mcp/, /api/mcp/) should stop at initialize — 2 calls total, not 4 —
+    // plus the Keycloak REST fallback is a GET, not counted here.
+    const jsonRpcCalls = (global.fetch as jest.Mock).mock.calls.filter(
+      ([, options]) => (options as RequestInit).method === 'POST',
+    );
+    expect(jsonRpcCalls.length).toBe(2);
   });
 });
 

@@ -139,13 +139,41 @@ async function tryKeycloakRest(baseUrl: string, timeoutMs: number): Promise<Disc
 async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: number): Promise<DiscoveredServer | null> {
   const start = Date.now();
   try {
-    const res = await fetchWithTimeout(`${baseUrl}${path}`, {
+    // The MCP spec requires an `initialize` call before any other method. A spec-compliant
+    // server issues the session id to use for the rest of the conversation via the
+    // `mcp-session-id` *response header* (not the JSON-RPC body) — it is never a client-chosen
+    // value. Servers that don't use sessions at all (e.g. some REST-fronted MCP targets) simply
+    // won't send that header back, so `sessionId` stays undefined and we proceed without one.
+    const initRes = await fetchWithTimeout(`${baseUrl}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json, text/event-stream',
-        'mcp-session-id': randomUUID(),
       },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'agentshield', version: '0.1.0' },
+        },
+      }),
+    }, timeoutMs);
+    if (!initRes.ok) return null;
+    await parseJsonRpcResponse(initRes);
+    const sessionId = initRes.headers.get('mcp-session-id');
+
+    const toolsListHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/event-stream',
+    };
+    if (sessionId) toolsListHeaders['mcp-session-id'] = sessionId;
+
+    const res = await fetchWithTimeout(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: toolsListHeaders,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     }, timeoutMs);
     if (!res.ok) return null;
