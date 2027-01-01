@@ -1,0 +1,105 @@
+// mcp-ai-gateway/src/mcpClient.ts
+//
+// Thin wrapper around the official @modelcontextprotocol/sdk Client, configured to
+// speak Streamable HTTP to whatever MCP server URL this gateway is pointed at
+// (TARGET_MCP_URL). Responsible for: the initialize handshake (including carrying the
+// Mcp-Session-Id response header on all subsequent requests — StreamableHTTPClientTransport
+// does this internally via its `sessionId` getter/constructor option, so we don't have to
+// reimplement agentshield's discovery.ts fix here), listing tools, and calling tools.
+//
+// Connection is lazy (first call to ensureConnected()) and cached. A single target per
+// process, matching the "single-process, single-target, localhost-only" scope of this tool.
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+export interface McpToolSummary {
+  name: string;
+  description?: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpToolCallResult {
+  content: unknown;
+  isError: boolean;
+}
+
+export class McpClientError extends Error {}
+
+export class McpClientManager {
+  private client: Client | null = null;
+  private connecting: Promise<void> | null = null;
+  private toolsCache: McpToolSummary[] | null = null;
+
+  constructor(private readonly targetUrl: string) {}
+
+  /** Drop the cached connection so the next call reconnects from scratch. */
+  reset(): void {
+    this.client = null;
+    this.connecting = null;
+    this.toolsCache = null;
+  }
+
+  private async connectOnce(): Promise<void> {
+    const transport = new StreamableHTTPClientTransport(new URL(this.targetUrl));
+    const client = new Client({ name: 'mcp-ai-gateway', version: '0.1.0' }, { capabilities: {} });
+    try {
+      await client.connect(transport);
+    } catch (err) {
+      this.client = null;
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new McpClientError(`Failed to connect to target MCP server at ${this.targetUrl}: ${detail}`);
+    }
+    this.client = client;
+  }
+
+  async ensureConnected(): Promise<void> {
+    if (this.client) return;
+    if (!this.connecting) {
+      this.connecting = this.connectOnce().finally(() => {
+        this.connecting = null;
+      });
+    }
+    await this.connecting;
+  }
+
+  async listTools(): Promise<McpToolSummary[]> {
+    if (this.toolsCache) return this.toolsCache;
+    await this.ensureConnected();
+    if (!this.client) throw new McpClientError('MCP client not connected');
+    const result = await this.client.listTools();
+    const tools: McpToolSummary[] = (result.tools ?? []).map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
+    }));
+    this.toolsCache = tools;
+    return tools;
+  }
+
+  async callTool(name: string, args: Record<string, unknown>): Promise<McpToolCallResult> {
+    await this.ensureConnected();
+    if (!this.client) throw new McpClientError('MCP client not connected');
+    const result = await this.client.callTool({ name, arguments: args });
+    return {
+      content: result.content,
+      isError: result.isError === true,
+    };
+  }
+
+  /**
+   * Lightweight reachability probe used by /api/status. Never throws — returns
+   * true/false. Forces a fresh connection attempt (ignoring any cached failure state)
+   * so a target that recovered since the last check is reported correctly.
+   */
+  async checkReachable(): Promise<boolean> {
+    try {
+      this.reset();
+      await this.listTools();
+      return true;
+    } catch {
+      this.reset();
+      return false;
+    }
+  }
+}
