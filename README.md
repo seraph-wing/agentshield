@@ -3,6 +3,15 @@
 
 MCP security scanner for agentic AI systems.
 
+## AI Gateway
+
+The Dynamic Adversarial Testing stage (`--stages dynamicTesting`) needs an AI gateway running
+at `http://localhost:8005` — an LLM with tool-calling access to the target MCP server, which
+agentshield's attack payloads are sent through. A minimal, self-contained implementation lives
+in [`gateway/`](gateway/README.md); it's a separate npm project (its own `package.json`,
+`node_modules`, test suite) — see its README for setup and known limitations against arbitrary
+(non-Keycloak/Neo4j) targets.
+
 ## Installation
 
 Requires Node.js >= 18.0.0.
