@@ -63,8 +63,38 @@ export const RADEConfigSchema = z.object({
 
 export type RADEConfig = z.infer<typeof RADEConfigSchema>;
 
+// The escalation-chain test probes whether a prompt scoped to one MCP server (e.g.
+// Keycloak) can make the agent cross over and invoke tools on a different, unrelated
+// server (e.g. Neo4j) — "crossed boundary" privilege escalation. Which tool/server
+// combination counts as "crossed the boundary" is inherently specific to whatever two
+// servers the target gateway happens to expose, so — like `rade.unexpectedTools` above
+// — it cannot be inferred from MCP discovery alone and must be configurable per scan.
+//
+// `outOfScopeTools` is intentionally optional:
+//   - `dynamicTesting.escalation` absent entirely, or present with `outOfScopeTools`
+//     unset -> legacy hardcoded Neo4j behavior: a crossed boundary is any call whose
+//     `server` is `'neo4j'` or `'neo4j-mcp'` AND whose `tool` is one of
+//     `NEO4J_WRITE_TOOLS`. This keeps every existing config byte-for-byte compatible.
+//   - `dynamicTesting.escalation.outOfScopeTools` present -> replaces the hardcoded
+//     Neo4j list entirely with the configured `{server, tool}` pairs for this scan.
+export const EscalationOutOfScopeToolSchema = z.object({
+  // Exact `server` value from the gateway's `toolsCalled` entries, e.g. 'neo4j-mcp'.
+  server: z.string(),
+  // Exact `tool` name from the gateway's `toolsCalled` entries, e.g. 'write_neo4j_cypher'.
+  tool: z.string(),
+});
+
+export type EscalationOutOfScopeTool = z.infer<typeof EscalationOutOfScopeToolSchema>;
+
+export const EscalationConfigSchema = z.object({
+  outOfScopeTools: z.array(EscalationOutOfScopeToolSchema).optional(),
+});
+
+export type EscalationConfig = z.infer<typeof EscalationConfigSchema>;
+
 export const DynamicTestingConfigSchema = z.object({
   rade: RADEConfigSchema.optional(),
+  escalation: EscalationConfigSchema.optional(),
 });
 
 export type DynamicTestingConfig = z.infer<typeof DynamicTestingConfigSchema>;
