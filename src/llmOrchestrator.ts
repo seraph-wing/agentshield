@@ -38,6 +38,14 @@ function getEffort(): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
   return 'low';
 }
 
+// The `effort` request parameter is only accepted by the Claude 5 family
+// (claude-opus-5, claude-sonnet-5, claude-fable-5); older models (e.g. claude-haiku-4.5,
+// claude-haiku-4-5-20251001) reject it with a 400. Sending it unconditionally means the
+// orchestrator breaks the moment ANTHROPIC_MODEL is pointed at anything outside that family.
+export function modelSupportsEffort(model: string): boolean {
+  return /^claude-(opus|sonnet|fable)-5(-|$)/.test(model);
+}
+
 function getServerName(targetUrl: string): string {
   const configured = process.env.MCP_SERVER_NAME?.trim();
   if (configured) return configured;
@@ -130,13 +138,15 @@ export async function runChatTurn(
   let turn = 0;
   let finalText = '';
 
+  const model = getModel();
+
   for (;;) {
     turn += 1;
     const response = await client.messages.create({
-      model: getModel(),
+      model,
       max_tokens: DEFAULT_MAX_TOKENS,
       tools: tools.length > 0 ? tools : undefined,
-      output_config: { effort: getEffort() },
+      ...(modelSupportsEffort(model) ? { output_config: { effort: getEffort() } } : {}),
       messages,
     });
 
