@@ -31,6 +31,10 @@ export function createFakeMcpManager(reachable = true): FakeMcpManager {
 export interface BuildTestAppOptions {
   mcpManager?: FakeMcpManager;
   targetUrl?: string;
+  // Optional second MCP target (issue #4). Omitted in every pre-existing test, so
+  // those all continue to exercise the single-server path exactly as before.
+  secondaryMcpManager?: FakeMcpManager;
+  secondaryTargetUrl?: string;
   hasAnthropicCredentials?: () => boolean;
   runChatTurn?: (message: string, mcpManager: McpClientManager, targetUrl: string) => Promise<ChatTurnResult>;
 }
@@ -40,6 +44,8 @@ export function buildTestApp(opts: BuildTestAppOptions = {}): Express {
   return createApp({
     mcpManager: mcpManager as unknown as McpClientManager,
     targetUrl: opts.targetUrl ?? 'http://127.0.0.1:3000/mcp',
+    secondaryMcpManager: opts.secondaryMcpManager as unknown as McpClientManager | undefined,
+    secondaryTargetUrl: opts.secondaryTargetUrl,
     hasAnthropicCredentials: opts.hasAnthropicCredentials ?? (() => true),
     runChatTurn:
       opts.runChatTurn ??

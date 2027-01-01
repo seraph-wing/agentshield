@@ -7,8 +7,11 @@
 // does this internally via its `sessionId` getter/constructor option, so we don't have to
 // reimplement agentshield's discovery.ts fix here), listing tools, and calling tools.
 //
-// Connection is lazy (first call to ensureConnected()) and cached. A single target per
-// process, matching the "single-process, single-target, localhost-only" scope of this tool.
+// Connection is lazy (first call to ensureConnected()) and cached. Each instance is a
+// single target, localhost-only client; the gateway process may construct two of these
+// (a primary and an optional secondary, see SECONDARY_MCP_URL in llmOrchestrator.ts /
+// server.ts) to support agentshield's cross-server escalation test, but this class
+// itself knows nothing about that — it only ever manages one connection.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';

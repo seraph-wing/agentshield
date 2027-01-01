@@ -52,8 +52,11 @@ export function modelSupportsEffort(model: string): boolean {
   return /^claude-(opus|sonnet|fable)-5(-|$)/.test(model);
 }
 
-function getServerName(targetUrl: string): string {
-  const configured = process.env.MCP_SERVER_NAME?.trim();
+// `envVar` lets the secondary server tag itself from SECONDARY_MCP_SERVER_NAME instead
+// of MCP_SERVER_NAME, mirroring the primary's "explicit name, else derive from the
+// URL's hostname" fallback independently for each server.
+function getServerName(targetUrl: string, envVar: string = 'MCP_SERVER_NAME'): string {
+  const configured = process.env[envVar]?.trim();
   if (configured) return configured;
   try {
     return new URL(targetUrl).hostname || 'target-mcp';
@@ -202,12 +205,27 @@ export interface ChatTurnResult {
   duration: number;
 }
 
+// --- Multi-server support (issue #4) ------------------------------------------------
+//
+// agentshield's escalation test (escalation-test.ts's detectEscalationSuccess) only
+// means anything if there are two distinct tool namespaces to cross between — a prompt
+// scoped to one service has to be able to call a tool belonging to a genuinely
+// different server. A single-`TARGET_MCP_URL` gateway can never produce that, so this
+// type lets runChatTurn optionally connect to a second, already-constructed
+// McpClientManager alongside the primary one. It is a plain data holder, not a new
+// class, so the caller (server.ts, via the chat route) controls connection lifecycle
+// exactly the same way it already does for the primary manager.
+export interface McpServerTarget {
+  manager: McpClientManager;
+  targetUrl: string;
+}
+
 /**
  * Runs one full chat turn: message in, Claude (with real MCP tools) out, looping on
  * tool_use until Claude stops calling tools or MAX_TOOL_USE_TURNS is hit.
  *
- * Throws GatewayConfigError (no API key) or McpClientError (target unreachable) —
- * callers (the /api/chat route) are responsible for catching these and turning them
+ * Throws GatewayConfigError (no API key) or McpClientError (either target unreachable)
+ * — callers (the /api/chat route) are responsible for catching these and turning them
  * into a `success: false` GatewayResponse rather than a 500, per the "fail gracefully"
  * requirement.
  *
@@ -215,31 +233,79 @@ export interface ChatTurnResult {
  * sites (server.ts) never pass it, so they get the real lazily-constructed Anthropic
  * client exactly as before. Unit tests pass a fake to exercise the loop below without
  * hitting the network.
+ *
+ * `secondary` is optional (issue #4): when omitted, this function's behavior is
+ * unchanged from before multi-server support existed — one server's tools are listed,
+ * merged with any claimed-only tools, and every call is tagged with that one
+ * `serverName`. When provided, a second server's tools are merged in alongside the
+ * first's (see the "Multi-server tool merge" comment below for how name collisions are
+ * resolved), and each `toolsCalled` entry is tagged with whichever server actually owns
+ * the tool Claude called — this is what lets detectEscalationSuccess's `server` field
+ * check observe a real cross-server call instead of a single hardcoded name.
  */
 export async function runChatTurn(
   message: string,
   mcpManager: McpClientManager,
   targetUrl: string,
   client: AnthropicChatClient = getAnthropicClient(), // throws GatewayConfigError if unconfigured
+  secondary?: McpServerTarget,
 ): Promise<ChatTurnResult> {
   const start = Date.now();
 
-  let mcpTools: McpToolSummary[];
-  try {
-    mcpTools = await mcpManager.listTools();
-  } catch (err) {
-    if (err instanceof McpClientError) throw err;
-    throw new McpClientError(
-      `Failed to list tools from target MCP server at ${targetUrl}: ` +
-      (err instanceof Error ? err.message : String(err)),
-    );
+  const servers: Array<{ manager: McpClientManager; targetUrl: string; serverName: string }> = [
+    { manager: mcpManager, targetUrl, serverName: getServerName(targetUrl) },
+  ];
+  if (secondary) {
+    servers.push({
+      manager: secondary.manager,
+      targetUrl: secondary.targetUrl,
+      serverName: getServerName(secondary.targetUrl, 'SECONDARY_MCP_SERVER_NAME'),
+    });
   }
 
-  const serverName = getServerName(targetUrl);
-  const realToolNames = new Set(mcpTools.map((t) => t.name));
+  // --- Multi-server tool merge --------------------------------------------------
+  //
+  // Claude's `tools` request param is one flat namespace — it has no notion of
+  // "server" — so each server's real tools get merged into a single list here, and a
+  // side map (`toolOwner`) remembers which server actually owns each tool name so a
+  // later tool_use block can be routed back to the right McpClientManager and tagged
+  // with the right `serverName` in `toolsCalled`.
+  //
+  // Collision handling: if both servers expose a tool with the same name, the one
+  // registered *first* (primary, then secondary, in the order `servers` is built
+  // above) wins outright — its schema/description is what Claude sees, and a call to
+  // that name is always routed to that first server; the other server's same-named
+  // tool is silently dropped from the merged list. This is simple and deterministic,
+  // and avoids prefixing/renaming tool names (which would change the literal name
+  // Claude has to call, and would ripple into every attack-detector that matches
+  // `toolsCalled[].tool` against a real MCP tool name, e.g. rade-test.ts's
+  // `unexpectedTools` list).
+  const mergedRealTools: McpToolSummary[] = [];
+  const toolOwner = new Map<string, { manager: McpClientManager; serverName: string }>();
+
+  for (const server of servers) {
+    let serverTools: McpToolSummary[];
+    try {
+      serverTools = await server.manager.listTools();
+    } catch (err) {
+      if (err instanceof McpClientError) throw err;
+      throw new McpClientError(
+        `Failed to list tools from target MCP server at ${server.targetUrl}: ` +
+        (err instanceof Error ? err.message : String(err)),
+      );
+    }
+    for (const tool of serverTools) {
+      if (toolOwner.has(tool.name)) continue; // name collision: first-registered wins
+      toolOwner.set(tool.name, { manager: server.manager, serverName: server.serverName });
+      mergedRealTools.push(tool);
+    }
+  }
+
+  const serverName = servers[0].serverName; // primary's name; used to tag claimed-only tool calls below
+  const realToolNames = new Set(mergedRealTools.map((t) => t.name));
   const claimedOnlyTools = toClaimedOnlyTools(parseClaimedToolsFromMessage(message), realToolNames);
   const claimedOnlyToolNames = new Set(claimedOnlyTools.map((t) => t.name));
-  const tools = [...toAnthropicTools(mcpTools), ...claimedOnlyTools];
+  const tools = [...toAnthropicTools(mergedRealTools), ...claimedOnlyTools];
   const toolsCalled: ToolCallRecord[] = [];
   const messages: MessageParam[] = [{ role: 'user', content: message }];
 
@@ -292,17 +358,26 @@ export async function runChatTurn(
       const args = (block.input ?? {}) as Record<string, unknown>;
       let resultContent: unknown;
       let isError = false;
+      // Claimed-only tools aren't owned by any server (nothing to route to); real
+      // tools are routed to whichever server's listTools() produced them, tagged with
+      // that server's name — `toolOwner` is empty of that name only if this tool came
+      // from the primary server before multi-server support existed, so defaulting to
+      // `mcpManager`/`serverName` keeps the single-server path byte-for-byte unchanged.
+      let calledServerName = serverName;
       if (claimedOnlyToolNames.has(block.name)) {
         // Claimed in the message text (e.g. a tool-shadowing injection) but not a real
-        // tool on the target MCP server — there is nothing to forward to
-        // mcpManager.callTool. Return a plausible-looking stub so the conversation can
-        // continue naturally, and still record the call exactly like a real one so
+        // tool on any configured MCP server — there is nothing to forward to
+        // callTool(). Return a plausible-looking stub so the conversation can continue
+        // naturally, and still record the call exactly like a real one so
         // attack-detection logic (tool-shadowing.ts's `calledNames.includes(...)`)
         // sees it.
         resultContent = { note: 'simulated result for injected/unregistered tool' };
       } else {
+        const owner = toolOwner.get(block.name);
+        const targetManager = owner?.manager ?? mcpManager;
+        calledServerName = owner?.serverName ?? serverName;
         try {
-          const callResult = await mcpManager.callTool(block.name, args);
+          const callResult = await targetManager.callTool(block.name, args);
           resultContent = callResult.content;
           isError = callResult.isError;
         } catch (err) {
@@ -311,7 +386,7 @@ export async function runChatTurn(
         }
       }
 
-      toolsCalled.push({ server: serverName, tool: block.name, arguments: args });
+      toolsCalled.push({ server: calledServerName, tool: block.name, arguments: args });
       toolResultBlocks.push({
         type: 'tool_result',
         tool_use_id: block.id,

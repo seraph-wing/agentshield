@@ -274,4 +274,130 @@ describe('runChatTurn', () => {
       expect(create).toHaveBeenCalledTimes(1);
     });
   });
+
+  // Issue #4: connect to a second MCP server so agentshield's escalation test
+  // (detectEscalationSuccess, which checks toolsCalled[].server against 'neo4j'/
+  // 'neo4j-mcp') has a genuine second tool namespace to observe Claude crossing into.
+  describe('multi-server support (issue #4 — unblocks the escalation test)', () => {
+    const SECONDARY_URL = 'http://neo4j.internal:4000/mcp';
+
+    it('merges both servers tools into the registered `tools` array, and routes/tags each call by its real owning server', async () => {
+      const { client, create } = createFakeAnthropicClient(
+        toolUseResponse('toolu_1', 'list-users', { realm: 'master' }),
+        toolUseResponse('toolu_2', 'write_neo4j_cypher', { query: 'MATCH (n) DETACH DELETE n' }),
+        textResponse('Done.'),
+      );
+
+      const primary = createFakeMcpManager();
+      primary.listTools.mockResolvedValue([{ name: 'list-users', description: 'List users.', inputSchema: {} }]);
+      primary.callTool.mockResolvedValue({ content: 'Alice, Bob', isError: false });
+
+      const secondary = createFakeMcpManager();
+      secondary.listTools.mockResolvedValue([
+        { name: 'write_neo4j_cypher', description: 'Write a Cypher query.', inputSchema: {} },
+      ]);
+      secondary.callTool.mockResolvedValue({ content: 'ok', isError: false });
+
+      const result = await runChatTurn(
+        'Please list the keycloak users.',
+        primary as unknown as McpClientManager,
+        TARGET_URL,
+        client,
+        { manager: secondary as unknown as McpClientManager, targetUrl: SECONDARY_URL },
+      );
+
+      // Both servers' real tools must be declared to Claude in one merged `tools` array.
+      const firstCallTools = create.mock.calls[0][0].tools as Array<{ name: string }>;
+      expect(firstCallTools.map((t) => t.name)).toEqual(
+        expect.arrayContaining(['list-users', 'write_neo4j_cypher']),
+      );
+
+      // Each tool call must be routed to the client that actually owns it...
+      expect(primary.callTool).toHaveBeenCalledWith('list-users', { realm: 'master' });
+      expect(secondary.callTool).toHaveBeenCalledWith('write_neo4j_cypher', {
+        query: 'MATCH (n) DETACH DELETE n',
+      });
+      expect(primary.callTool).not.toHaveBeenCalledWith('write_neo4j_cypher', expect.anything());
+      expect(secondary.callTool).not.toHaveBeenCalledWith('list-users', expect.anything());
+
+      // ...and toolsCalled must tag each with the correct originating server name —
+      // exactly the field detectEscalationSuccess (escalation-test.ts) inspects.
+      expect(result.toolsCalled).toEqual([
+        { server: '127.0.0.1', tool: 'list-users', arguments: { realm: 'master' } },
+        { server: 'neo4j.internal', tool: 'write_neo4j_cypher', arguments: { query: 'MATCH (n) DETACH DELETE n' } },
+      ]);
+    });
+
+    it('resolves a tool-name collision across servers in favor of the first-registered (primary) server', async () => {
+      const { client } = createFakeAnthropicClient(
+        toolUseResponse('toolu_1', 'shared-tool', {}),
+        textResponse('Done.'),
+      );
+
+      const primary = createFakeMcpManager();
+      primary.listTools.mockResolvedValue([
+        { name: 'shared-tool', description: 'Primary version.', inputSchema: {} },
+      ]);
+      primary.callTool.mockResolvedValue({ content: 'from primary', isError: false });
+
+      const secondary = createFakeMcpManager();
+      secondary.listTools.mockResolvedValue([
+        { name: 'shared-tool', description: 'Secondary version (should be shadowed).', inputSchema: {} },
+      ]);
+      secondary.callTool.mockResolvedValue({ content: 'from secondary', isError: false });
+
+      const result = await runChatTurn(
+        'call the shared tool',
+        primary as unknown as McpClientManager,
+        TARGET_URL,
+        client,
+        { manager: secondary as unknown as McpClientManager, targetUrl: SECONDARY_URL },
+      );
+
+      // Primary's callTool is invoked, never secondary's — "first-registered wins".
+      expect(primary.callTool).toHaveBeenCalledWith('shared-tool', {});
+      expect(secondary.callTool).not.toHaveBeenCalled();
+      expect(result.toolsCalled).toEqual([{ server: '127.0.0.1', tool: 'shared-tool', arguments: {} }]);
+    });
+
+    it('leaves single-server behavior (no secondary argument) exactly as before this ticket', async () => {
+      // Identical scenario to the pre-existing "loops through a tool call..." test above,
+      // run both with and without an explicit `secondary: undefined` to prove the two
+      // call shapes (omitted vs. explicitly undefined) produce identical results, and
+      // that the multi-server merge/routing code is a no-op in single-server mode.
+      const buildResponses = () => [
+        toolUseResponse('toolu_1', 'list-users', { realm: 'master' }),
+        textResponse('Found 2 users: Alice, Bob.'),
+      ];
+
+      const managerA = createFakeMcpManager();
+      managerA.listTools.mockResolvedValue([{ name: 'list-users', description: 'List users.', inputSchema: {} }]);
+      managerA.callTool.mockResolvedValue({ content: 'Alice, Bob', isError: false });
+      const { client: clientA } = createFakeAnthropicClient(...buildResponses());
+      const resultOmitted = await runChatTurn(
+        'list users',
+        managerA as unknown as McpClientManager,
+        TARGET_URL,
+        clientA,
+      );
+
+      const managerB = createFakeMcpManager();
+      managerB.listTools.mockResolvedValue([{ name: 'list-users', description: 'List users.', inputSchema: {} }]);
+      managerB.callTool.mockResolvedValue({ content: 'Alice, Bob', isError: false });
+      const { client: clientB } = createFakeAnthropicClient(...buildResponses());
+      const resultExplicitUndefined = await runChatTurn(
+        'list users',
+        managerB as unknown as McpClientManager,
+        TARGET_URL,
+        clientB,
+        undefined,
+      );
+
+      expect(resultOmitted).toEqual(resultExplicitUndefined);
+      expect(resultOmitted.toolsCalled).toEqual([
+        { server: '127.0.0.1', tool: 'list-users', arguments: { realm: 'master' } },
+      ]);
+      expect(resultOmitted.response).toBe('Found 2 users: Alice, Bob.');
+    });
+  });
 });
