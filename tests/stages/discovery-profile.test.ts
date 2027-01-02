@@ -266,6 +266,11 @@ describe('parseJsonRpcResponse (stream framing and size)', () => {
     expect(await parseJsonRpcResponse(res)).toEqual(answer);
   });
 
+  it('skips a data line that is not a JSON object before the answer', async () => {
+    const res = sse(`data: null\n\ndata: 0\n\ndata: ${JSON.stringify(answer)}\n\n`);
+    expect(await parseJsonRpcResponse(res)).toEqual(answer);
+  });
+
   it('accepts CRLF line ends', async () => {
     const res = sse(`event: message\r\ndata: ${JSON.stringify(answer)}\r\n\r\n`);
     expect(await parseJsonRpcResponse(res)).toEqual(answer);
