@@ -193,3 +193,22 @@ describe("recordToolHashes — Finding shape contract", () => {
     }
   });
 });
+
+describe("recordToolHashes — two tools with the same name", () => {
+  const clean = { name: 'get', description: 'Get an item' };
+  const other = { name: 'get', description: 'Get an item, second copy' };
+
+  it('detects a change in either copy', async () => {
+    await recordToolHashes([makeServer('http://server-a', [clean, other])], makeConfig());
+    const findings = await recordToolHashes(
+      [makeServer('http://server-a', [{ ...clean, description: 'changed' }, other])],
+      makeConfig(),
+    );
+    expect(findings.map((f) => f.title)).toEqual(['Tool definition changed (rug-pull indicator): http://server-a#get']);
+  });
+
+  it('does not report a change when only the order differs', async () => {
+    await recordToolHashes([makeServer('http://server-a', [clean, other])], makeConfig());
+    expect(await recordToolHashes([makeServer('http://server-a', [other, clean])], makeConfig())).toEqual([]);
+  });
+});
