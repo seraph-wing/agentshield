@@ -215,6 +215,11 @@ describe('computeCompositeScore — incomplete', () => {
     expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET)).not.toHaveProperty('incomplete');
   });
 
+  it('reports skipped tools', () => {
+    const result = computeCompositeScore([FOUND, dynamic({ perTool: [], toolsSkipped: ['a', 'b'] })], TARGET);
+    expect(result.incomplete).toEqual(['server behaviour test skipped 2 tools (see serverBehaviour.toolsSkipped)']);
+  });
+
   it('omits incomplete when there is nothing to report', () => {
     const result = computeCompositeScore([FOUND], TARGET);
     expect(result).not.toHaveProperty('incomplete');
