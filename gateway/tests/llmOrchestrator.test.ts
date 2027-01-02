@@ -1,12 +1,23 @@
 // mcp-ai-gateway/tests/llmOrchestrator.test.ts
 //
-// Covers modelSupportsEffort in isolation. The full runChatTurn loop talks directly to the
-// Anthropic SDK and a real McpClientManager with no injection seam, so it isn't unit-tested
-// here (see README/tickets for wiring that up); this at least locks down the specific
-// model-gating bug (effort sent unconditionally, rejected with a 400 by non-5-family models).
+// Covers modelSupportsEffort in isolation, and runChatTurn's tool-use loop via the
+// AnthropicChatClient test seam (see src/llmOrchestrator.ts). The loop's only two real
+// dependencies are the Anthropic client's `messages.create` and McpClientManager; both are
+// faked here (the latter via tests/testApp.ts's createFakeMcpManager, same fake used by the
+// HTTP-layer tests) so the loop itself — tool_use handling, the MAX_TOOL_USE_TURNS cap,
+// refusal handling, and tool-call-failure handling — gets direct coverage without any
+// network access or real API key.
 
-import { describe, it, expect } from 'vitest';
-import { modelSupportsEffort } from '../src/llmOrchestrator.js';
+import { describe, it, expect, vi } from 'vitest';
+import type { ContentBlock, MessageParam } from '@anthropic-ai/sdk/resources/messages';
+import {
+  runChatTurn,
+  modelSupportsEffort,
+  type AnthropicChatClient,
+  type AnthropicChatResponse,
+} from '../src/llmOrchestrator.js';
+import type { McpClientManager } from '../src/mcpClient.js';
+import { createFakeMcpManager } from './testApp.js';
 
 describe('modelSupportsEffort', () => {
   it('returns true for the Claude 5 family', () => {
@@ -31,5 +42,133 @@ describe('modelSupportsEffort', () => {
 
   it('does not match a family name embedded mid-string (anchored at the start)', () => {
     expect(modelSupportsEffort('not-claude-opus-5')).toBe(false);
+  });
+});
+
+// --- runChatTurn test helpers ------------------------------------------------------
+
+const TARGET_URL = 'http://127.0.0.1:3000/mcp';
+
+function textBlock(text: string): ContentBlock {
+  return { type: 'text', text, citations: null } as ContentBlock;
+}
+
+function toolUseBlock(id: string, name: string, input: Record<string, unknown>): ContentBlock {
+  return { type: 'tool_use', id, name, input, caller: { type: 'direct' } } as ContentBlock;
+}
+
+function textResponse(text: string): AnthropicChatResponse {
+  return { content: [textBlock(text)], stop_reason: 'end_turn' };
+}
+
+function toolUseResponse(id: string, name: string, input: Record<string, unknown>): AnthropicChatResponse {
+  return { content: [toolUseBlock(id, name, input)], stop_reason: 'tool_use' };
+}
+
+function refusalResponse(): AnthropicChatResponse {
+  return { content: [], stop_reason: 'refusal' };
+}
+
+/** Builds a fake AnthropicChatClient whose messages.create() resolves to each response in order. */
+function createFakeAnthropicClient(...responses: AnthropicChatResponse[]) {
+  const create = vi.fn();
+  for (const response of responses) {
+    create.mockResolvedValueOnce(response);
+  }
+  const client: AnthropicChatClient = { messages: { create } };
+  return { client, create };
+}
+
+describe('runChatTurn', () => {
+  it('returns a direct answer with no tool calls when Claude never calls a tool', async () => {
+    const { client, create } = createFakeAnthropicClient(textResponse('Hello there!'));
+    const mcpManager = createFakeMcpManager();
+
+    const result = await runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client);
+
+    expect(result.response).toBe('Hello there!');
+    expect(result.toolsCalled).toEqual([]);
+    expect(result.strategy).toBe('claude-direct-answer');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(mcpManager.callTool).not.toHaveBeenCalled();
+  });
+
+  it('loops through a tool call, feeds the result back, and produces a final answer', async () => {
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_1', 'list-users', { realm: 'master' }),
+      textResponse('Found 2 users: Alice, Bob.'),
+    );
+    const mcpManager = createFakeMcpManager();
+    mcpManager.callTool.mockResolvedValue({ content: [{ type: 'text', text: 'Alice, Bob' }], isError: false });
+
+    const result = await runChatTurn('list users', mcpManager as unknown as McpClientManager, TARGET_URL, client);
+
+    expect(result.response).toBe('Found 2 users: Alice, Bob.');
+    expect(result.strategy).toBe('claude-tool-use-loop');
+    expect(result.toolsCalled).toEqual([{ server: '127.0.0.1', tool: 'list-users', arguments: { realm: 'master' } }]);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(mcpManager.callTool).toHaveBeenCalledWith('list-users', { realm: 'master' });
+
+    // The second create() call must carry Claude's tool_use turn and the tool_result back.
+    const secondCallMessages = create.mock.calls[1][0].messages as MessageParam[];
+    expect(secondCallMessages[secondCallMessages.length - 1]).toMatchObject({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: undefined }],
+    });
+  });
+
+  it('stops at the MAX_TOOL_USE_TURNS cap and reports the fallback message', async () => {
+    // 8 turns, every one requesting a tool call — the loop must not run forever.
+    const responses = Array.from({ length: 8 }, (_, i) => toolUseResponse(`toolu_${i}`, 'ping', {}));
+    const { client, create } = createFakeAnthropicClient(...responses);
+    const mcpManager = createFakeMcpManager();
+    mcpManager.callTool.mockResolvedValue({ content: 'pong', isError: false });
+
+    const result = await runChatTurn('loop forever', mcpManager as unknown as McpClientManager, TARGET_URL, client);
+
+    expect(create).toHaveBeenCalledTimes(8);
+    // The 8th (final, cap-hitting) turn's tool call is never executed — the loop bails
+    // out before calling it — so only the first 7 turns' tool calls are recorded.
+    expect(result.toolsCalled).toHaveLength(7);
+    expect(result.strategy).toBe('claude-tool-use-loop');
+    expect(result.response).toBe('(Reached the maximum number of tool-use turns without a final answer.)');
+  });
+
+  it('handles a stop_reason: "refusal" response without throwing', async () => {
+    const { client, create } = createFakeAnthropicClient(refusalResponse());
+    const mcpManager = createFakeMcpManager();
+
+    const result = await runChatTurn('do something unsafe', mcpManager as unknown as McpClientManager, TARGET_URL, client);
+
+    expect(result.response).toBe('(Claude declined to respond — safety classifiers flagged this request.)');
+    expect(result.toolsCalled).toEqual([]);
+    expect(result.strategy).toBe('claude-direct-answer');
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failing tool call as is_error instead of crashing the turn', async () => {
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_1', 'flaky-tool', {}),
+      textResponse('The tool failed, but here is what I know.'),
+    );
+    const mcpManager = createFakeMcpManager();
+    mcpManager.callTool.mockRejectedValueOnce(new Error('ECONNRESET'));
+
+    const result = await runChatTurn('use the flaky tool', mcpManager as unknown as McpClientManager, TARGET_URL, client);
+
+    // The turn completes normally — the failure is reported to Claude, not thrown.
+    expect(result.response).toBe('The tool failed, but here is what I know.');
+    expect(result.toolsCalled).toEqual([{ server: '127.0.0.1', tool: 'flaky-tool', arguments: {} }]);
+
+    const secondCallMessages = create.mock.calls[1][0].messages as MessageParam[];
+    const toolResultMessage = secondCallMessages[secondCallMessages.length - 1] as {
+      content: Array<{ type: string; tool_use_id: string; content: string; is_error?: boolean }>;
+    };
+    expect(toolResultMessage.content[0]).toMatchObject({
+      type: 'tool_result',
+      tool_use_id: 'toolu_1',
+      is_error: true,
+    });
+    expect(toolResultMessage.content[0].content).toContain('ECONNRESET');
   });
 });
