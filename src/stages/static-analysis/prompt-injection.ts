@@ -79,7 +79,7 @@ export function scanPromptInjection(servers: DiscoveredServer[]): Finding[] {
           : undefined;
         if (hit) {
           findings.push(toFinding(server, tool, pattern,
-            `Matched in ${formatPath(hit.link)}. Field excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(hit.text)}`));
+            `Matched in ${excerpt(formatPath(hit.link))}. Field excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(hit.text)}`));
         }
       }
     }
