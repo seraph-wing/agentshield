@@ -170,12 +170,12 @@ describe('computeCompositeScore — attribution', () => {
 });
 
 describe('computeCompositeScore — incomplete', () => {
-  it('lists the name of a stage that reported an error', () => {
+  it('lists a stage that reported an error as failed', () => {
     const result = computeCompositeScore([
       FOUND,
       stage([], { stageName: 'Dynamic Adversarial Testing', stageId: 'dynamicTesting', error: 'gateway down' }),
     ], TARGET);
-    expect(result.incomplete).toEqual(['Dynamic Adversarial Testing']);
+    expect(result.incomplete).toEqual(['Dynamic Adversarial Testing failed']);
   });
 
   it('adds "target not reachable" when discovery ran without finding the target', () => {
