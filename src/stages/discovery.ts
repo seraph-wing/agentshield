@@ -10,6 +10,8 @@ import { auditServerConfig } from './static-analysis/server-config';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 2000;
 const MAX_LIST_PAGES = 50;
+// Total time for one list, across all its pages. A slow server cannot hold the scan for longer.
+const LIST_TIME_LIMIT_MS = 20_000;
 const DEFAULT_SWEEP_PORTS = [8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010];
 
 /**
@@ -148,6 +150,8 @@ interface ListResult {
 }
 
 // Follows nextCursor, so a server cannot hide items on a later page. Null when page 1 fails.
+// Exact repeats (the same JSON for the whole item) are dropped; an item with a repeated name but
+// a different body is kept, so a poisoned copy cannot hide behind a clean one.
 async function listAll(
   url: string,
   headers: Record<string, string>,
@@ -156,8 +160,11 @@ async function listAll(
   timeoutMs: number,
 ): Promise<ListResult | null> {
   const list: ListResult = { items: [], complete: false, hasAuth: false };
+  const seen = new Set<string>();
+  const deadline = Date.now() + LIST_TIME_LIMIT_MS;
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    if (page > 0 && Date.now() >= deadline) return list;
     try {
       const params = cursor === undefined ? undefined : { cursor };
       const res = await fetchWithTimeout(url, {
@@ -169,7 +176,12 @@ async function listAll(
       const result = (await parseJsonRpcResponse(res) as { result?: Record<string, unknown> }).result;
       const items = result?.[resultKey];
       if (!Array.isArray(items)) throw new Error(`no ${resultKey} in the response`);
-      list.items.push(...items);
+      for (const item of items) {
+        const key = JSON.stringify(item);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.items.push(item);
+      }
       list.hasAuth ||= res.headers.get('www-authenticate') !== null;
       if (typeof result?.nextCursor !== 'string' || result.nextCursor === '') return { ...list, complete: true };
       cursor = result.nextCursor;
