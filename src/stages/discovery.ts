@@ -184,8 +184,11 @@ async function listAll(
         list.items.push(item);
       }
       list.hasAuth ||= res.headers.get('www-authenticate') !== null;
-      if (typeof result?.nextCursor !== 'string' || result.nextCursor === '') return { ...list, complete: true };
-      cursor = result.nextCursor;
+      const next = result?.nextCursor;
+      if (next === undefined || next === null || next === '') return { ...list, complete: true };
+      // The server says there is more, but the cursor is not valid, so the next page cannot be asked for.
+      if (typeof next !== 'string') return list;
+      cursor = next;
     } catch {
       return page === 0 ? null : list;
     }
