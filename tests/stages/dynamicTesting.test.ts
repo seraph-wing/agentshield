@@ -248,7 +248,7 @@ describe('DynamicTestingStage.run — model susceptibility (opt-in)', () => {
     expect(susceptibility.skipped).toContain('no benign task');
   });
 
-  it('sends dryRun in its requests unless real calls are allowed', async () => {
+  it('sends dryRun in its requests', async () => {
     (gatewayClient.callGateway as jest.Mock).mockImplementation(canaryGateway);
     const stage = new DynamicTestingStage();
     await stage.run(
