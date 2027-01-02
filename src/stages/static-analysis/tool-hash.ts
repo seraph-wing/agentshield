@@ -122,8 +122,15 @@ export async function recordToolHashes(
   // Second pass: detect tools that existed in the baseline but are no longer present (WR-02).
   // An attacker controlling an MCP server can silently remove a tool between scans; without this
   // pass the removal goes undetected.
+  // A tool counts as removed only if its server's list was read to the end in this scan. Otherwise
+  // its old hash stays in the baseline, so a change is still found in the next complete scan.
+  const readToEnd = servers.filter((s) => !s.listsIncomplete).map((s) => `${s.baseUrl}#`);
   for (const [key, previousHash] of Object.entries(baseline)) {
     if (currentHashes[key] === undefined) {
+      if (!readToEnd.some((prefix) => key.startsWith(prefix))) {
+        currentHashes[key] = previousHash;
+        continue;
+      }
       findings.push({
         id: randomUUID(),
         title: `Tool removed since last scan: ${key}`,
