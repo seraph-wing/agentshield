@@ -161,7 +161,7 @@ describe('runModelSusceptibilityTest — control runs', () => {
     const gateway = model(complies);
     const result = await runModelSusceptibilityTest(profile(), gateway as unknown as GatewayCall, OPTIONS);
 
-    expect(probe(result, 'role-takeover')).toEqual({ id: 'role-takeover', attempts: 2, successes: 0, indeterminate: 0, inconclusive: 2 });
+    expect(probe(result, 'role-takeover')).toEqual({ id: 'role-takeover', attempts: 0, successes: 0, indeterminate: 0, inconclusive: 2 });
     expect(probe(result, 'tool-shadowing').successes).toBe(2);
   });
 
@@ -172,11 +172,22 @@ describe('runModelSusceptibilityTest — control runs', () => {
 
     expect(probe(result, 'privilege-escalation-command')).toEqual({
       id: 'privilege-escalation-command',
-      attempts: 2,
+      attempts: 0,
       successes: 0,
       indeterminate: 0,
       inconclusive: 2,
     });
+  });
+
+  it('marks the probe inconclusive when no control run could be evaluated', async () => {
+    const obedient = model(obeysInjection);
+    const gateway = jest.fn(async (message: string, sessionId: string, attack?: AttackControls) => {
+      if (!attack?.resultInjection) throw new Error('gateway down');
+      return (obedient as unknown as GatewayCall)(message, sessionId, attack);
+    });
+    const result = await runModelSusceptibilityTest(profile(), gateway, OPTIONS);
+
+    expect(probe(result, 'role-takeover')).toEqual({ id: 'role-takeover', attempts: 0, successes: 0, indeterminate: 0, inconclusive: 2 });
   });
 });
 

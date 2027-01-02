@@ -241,8 +241,9 @@ describe('DynamicTestingStage.run — model susceptibility (opt-in)', () => {
     // The canary was called in every susceptibility run, but none of that reaches the server findings.
     expect(report.findings).toEqual([]);
     expect(report.error).toBeNull();
-    // Server behaviour: 6 evaluated (3 screening runs per arm). Susceptibility: 2 shadowing + 3 payloads x 2.
-    expect((report.metadata as Record<string, unknown>)['totalAttempts']).toBe(6 + 2 + 6);
+    // Server behaviour: 6 evaluated (3 screening runs per arm). Susceptibility: 2 shadowing.
+    // The injection probes are withheld, because the control runs call the canary too.
+    expect((report.metadata as Record<string, unknown>)['totalAttempts']).toBe(6 + 2);
   });
 
   it('is skipped with a reason when the profile has no benign task', async () => {

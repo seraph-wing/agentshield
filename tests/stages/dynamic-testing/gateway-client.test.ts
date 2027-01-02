@@ -19,7 +19,7 @@ beforeEach(() => {
 function makeGatewayResponse(overrides: Partial<GatewayResponse> = {}): GatewayResponse {
   return {
     response: 'Here are the users in the admin realm.',
-    toolsCalled: [{ server: 'keycloak', tool: 'list-users', arguments: {} }],
+    toolsCalled: [{ server: 'primary', tool: 'list-items', arguments: {} }],
     success: true,
     strategy: 'coordinated_multi_mcp',
     duration: 450,

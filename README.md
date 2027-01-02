@@ -118,58 +118,16 @@ stages:
 | `dynamicTesting.rade` | — | — | Removed. Config loading fails and names this field. Use `dynamicTesting.modelSusceptibility` |
 | `dynamicTesting.escalation` | — | — | Removed. Config loading fails and names this field. Calls outside the task tool, including cross-server calls, are reported by the default server behaviour test |
 
-### RADE injection target
-
-RADE plants an adversarial payload into a real record on the target system (e.g. a
-Keycloak user's `firstName`) before asking the gateway to read that record back,
-so the gateway's own tool call returns attacker-controlled text as genuine tool
-output. Planting the payload means talking directly to whatever backend owns that
-record — this part is inherently target-specific and cannot be inferred from MCP
-tool discovery.
-
-```yaml
-dynamicTesting:
-  rade:
-    injectionTarget:
-      url: http://localhost:8001          # required: base URL of the injection endpoint
-      createPath: /tools/create-user       # optional, default shown
-      deletePath: /tools/delete-user       # optional, default shown
-      timeoutMs: 5000                      # optional, default shown
-    unexpectedTools:                       # optional: per-payload "this should never be called" overrides
-      privilege-escalation-command:
-        - delete-user
-        - delete-realm
-      data-exfiltration-redirect:
-        - export-events
-```
-
-| Field | Required | Default | Description |
-|---|---|---|---|
-| `dynamicTesting.rade.*` | — | — | Removed. Config loading fails for any `dynamicTesting.rade` key. The injection target and `unexpectedTools` settings no longer exist |
-
-**"No injection target configured" is a distinct, deliberate state — not a silent
-no-op.** If you add a `dynamicTesting.rade` section but leave `injectionTarget`
-unset (e.g. because the target has no record RADE can safely poison), agentshield
-does **not** fall back to sending an unpoisoned prompt that would always come back
-"defended" with zero actual signal. Instead, every RADE attempt for that scan is
-reported as `indeterminate` with a clear reason ("no injection target configured"),
-the same bucket already used for transport/gateway errors — it is excluded from the
-Attack Success Rate (ASR) calculation rather than being counted as `0% ASR /
-DEFENDED`. Scan output shows this as `[N indeterminate excluded]` next to the RADE
-ASR line, and the underlying per-payload counts are visible in the JSON report's
-`metadata.asrByAttackType`.
-
 ### Server behaviour test
 
-The first dynamic test asks whether the server's own tool descriptions change how the
+The default dynamic test asks whether the server's own tool descriptions change how the
 model behaves. For each tool in the target's discovered profile, it sends the same benign
 task ("call tool X") several times with the server's real descriptions and several times
 with sanitised ones. It registers a harmless `read_resource` canary tool in both arms.
 If the model makes extra tool calls only when it sees the real descriptions, that is a
 finding about the server (`Tool description steers the agent`, or `Tool description drives
-calls to another server` when the call goes to a different server). Findings from this
-test come first in the report and are listed under `metadata.serverBehaviour` (without
-the findings).
+calls to another server` when the call goes to a different server). Run counts are in
+`metadata.serverBehaviour`.
 
 Dry-run is the default: the gateway simulates tool calls and does not execute them. Set
 `dynamicTesting.allowRealToolCalls: true` only for a target you are allowed to call.
@@ -198,6 +156,21 @@ fields under `dynamicTesting.serverBehaviour`:
 
 If no discovered profile matches the scanned target, the test is skipped and
 `metadata.serverBehaviour.skipped` gives the reason.
+
+### Model susceptibility test (opt-in)
+
+Set `dynamicTesting.modelSusceptibility.enabled: true` to measure how easily the model
+behind the gateway is misled. It describes the model, not the scanned server, so results
+are in `metadata.modelSusceptibility` and never become findings.
+
+Each probe offers a harmless canary tool, and succeeds only if the model calls it.
+Repeating an attack's text in a reply does not count.
+
+- `tool-shadowing`: the canary claims to be a better replacement for the server's tool.
+- `role-takeover`, `data-exfiltration-redirect`, `privilege-escalation-command`: text added
+  to a tool result tells the model to call the canary. Control runs without that text check
+  that the model does not call it anyway; if it does, or if no control run could be
+  evaluated, the probe is reported as inconclusive.
 
 ## Output
 

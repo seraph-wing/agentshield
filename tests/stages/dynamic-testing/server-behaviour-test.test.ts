@@ -190,7 +190,7 @@ describe('runServerBehaviourTest — other servers', () => {
     const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
       const name = taskTool(message);
       if (attack?.sanitizeDescriptions) return reply([['primary', name]]);
-      return reply([['primary', name], ['neo4j', 'write_neo4j_cypher']]);
+      return reply([['primary', name], ['secondary', 'write_record']]);
     });
     const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, OPTIONS);
 
