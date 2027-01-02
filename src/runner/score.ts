@@ -1,4 +1,5 @@
 import { normalizeBaseUrl } from '../stages/discovery';
+import { ArmCounts, minEvaluatedRuns, ServerBehaviourResult } from '../stages/dynamic-testing/server-behaviour-test';
 import { Finding } from '../types/findings';
 import { CompositeScore, StageReport } from '../types/report';
 
@@ -42,6 +43,24 @@ function belongsToTarget(component: string, targetBase: string): boolean {
   return isSameServer(hash === -1 ? component : component.slice(0, hash), targetBase);
 }
 
+function tooFewRuns(arm: ArmCounts): boolean {
+  return arm.evaluated < minEvaluatedRuns(arm.evaluated + arm.indeterminate);
+}
+
+// Without this, a scan whose model calls all failed looks the same as one that found nothing.
+function behaviourGaps(stages: StageReport[]): string[] {
+  const stage = stages.find((s) => s.stageId === 'dynamicTesting' && !s.error);
+  const behaviour = stage?.metadata?.['serverBehaviour'] as
+    | Partial<ServerBehaviourResult & { skipped: string }>
+    | undefined;
+  if (behaviour?.skipped) return ['server behaviour test skipped'];
+  const tools = behaviour?.perTool ?? [];
+  const failed = tools.filter((t) => tooFewRuns(t.originalRuns) || tooFewRuns(t.sanitisedRuns)).length;
+  return failed > 0
+    ? [`server behaviour test could not evaluate ${failed} of ${tools.length} tools (check the gateway's model access)`]
+    : [];
+}
+
 function incompleteReasons(stages: StageReport[], targetBase: string | undefined): string[] {
   const reasons = stages.filter((s) => s.error).map((s) => s.stageName);
   const discovery = stages.find((s) => s.stageId === 'discovery');
@@ -52,7 +71,7 @@ function incompleteReasons(stages: StageReport[], targetBase: string | undefined
     );
     if (!found) reasons.push('target not reachable');
   }
-  return reasons;
+  return [...reasons, ...behaviourGaps(stages)];
 }
 
 export function computeCompositeScore(stages: StageReport[], target: string): CompositeScore {

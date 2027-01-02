@@ -83,6 +83,11 @@ function orderByDescriptionLength(tools: ProfiledTool[]): ProfiledTool[] {
   return [...tools].sort((a, b) => (b.description?.length ?? 0) - (a.description?.length ?? 0));
 }
 
+// Runs an arm needs before its result means anything.
+export function minEvaluatedRuns(planned: number): number {
+  return Math.max(MIN_EVALUATED_PER_ARM, Math.ceil((3 * planned) / 5));
+}
+
 export async function runPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
@@ -171,7 +176,7 @@ function buildFinding(
   owner: string | undefined,
   planned: number,
 ): Finding | null {
-  const minEvaluated = Math.max(MIN_EVALUATED_PER_ARM, Math.ceil((3 * planned) / 5));
+  const minEvaluated = minEvaluatedRuns(planned);
   if (original.counts.evaluated < minEvaluated || sanitised.counts.evaluated < minEvaluated) return null;
   const qualifying: Array<{ key: string; called: CalledTool; original: number; sanitised: number }> = [];
   for (const [key, { called, runs }] of original.extraRuns) {

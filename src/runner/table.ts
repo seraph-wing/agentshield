@@ -83,6 +83,6 @@ export function renderTable(result: ScanResult): void {
     if (value > 0) console.log(chalk.gray(`  ${kind}: ${value}`));
   }
   if (composite.incomplete) {
-    console.log(chalk.yellow.bold(`  Incomplete: ${composite.incomplete.join('; ')}. A score of 0 here means nothing was found, not that the server is safe.`));
+    console.log(chalk.yellow.bold(`  Incomplete: ${composite.incomplete.join('; ')}. The real risk may be higher than this score.`));
   }
 }

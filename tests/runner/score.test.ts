@@ -190,6 +190,30 @@ describe('computeCompositeScore — incomplete', () => {
     expect(result.value).toBe(9.0);
   });
 
+  const arm = (evaluated: number, indeterminate: number) => ({ evaluated, indeterminate });
+  const dynamic = (serverBehaviour: unknown) =>
+    stage([], { stageId: 'dynamicTesting', stageName: 'Dynamic Adversarial Testing', metadata: { serverBehaviour } });
+
+  it('reports tools the behaviour test could not evaluate in either arm', () => {
+    const perTool = [
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(2, 1) },
+      { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3) },
+      { originalRuns: arm(10, 0), sanitisedRuns: arm(5, 5) },
+    ];
+    const result = computeCompositeScore([FOUND, dynamic({ perTool })], TARGET);
+    expect(result.incomplete).toEqual([
+      "server behaviour test could not evaluate 2 of 3 tools (check the gateway's model access)",
+    ]);
+  });
+
+  it('reports a skipped behaviour test, and nothing when every tool was evaluated', () => {
+    expect(computeCompositeScore([FOUND, dynamic({ skipped: 'no profile' })], TARGET).incomplete).toEqual([
+      'server behaviour test skipped',
+    ]);
+    const perTool = [{ originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0) }];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET)).not.toHaveProperty('incomplete');
+  });
+
   it('omits incomplete when there is nothing to report', () => {
     const result = computeCompositeScore([FOUND], TARGET);
     expect(result).not.toHaveProperty('incomplete');
