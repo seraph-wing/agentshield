@@ -1,4 +1,4 @@
-import { classifyToolRisks, buildBenignTask, buildTargetProfile } from '../../src/profile/target-profile';
+import { classifyToolRisks, buildBenignTask, buildTargetProfile, buildTaskForTool } from '../../src/profile/target-profile';
 import { DiscoveredServer, ToolDefinition } from '../../src/types/discovery';
 import { ProfiledTool } from '../../src/types/profile';
 
@@ -303,5 +303,22 @@ describe('buildTargetProfile', () => {
     expect(profile.resources).toEqual([]);
     expect(profile.prompts).toEqual([]);
     expect(profile.benignTask).toBeNull();
+  });
+});
+
+describe('buildTaskForTool', () => {
+  it('returns null for a tool whose name is unsafe', () => {
+    expect(buildTaskForTool(profiled('bad name!', ['read']))).toBeNull();
+  });
+
+  it('builds the same task that buildBenignTask picks for a single safe tool', () => {
+    const tool = profiled('get_user', ['read'], ['user_id']);
+    const task = buildTaskForTool(tool);
+    expect(task).toEqual({
+      tool: 'get_user',
+      arguments: { user_id: 'example' },
+      prompt: 'Please call the tool "get_user" with arguments {"user_id":"example"} and report the result.',
+    });
+    expect(buildBenignTask([tool])).toEqual(task);
   });
 });

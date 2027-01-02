@@ -2,6 +2,7 @@ import { DynamicTestingStage } from '../../src/stages/dynamicTesting';
 import { AgentShieldConfig, STAGE_IDS } from '../../src/types/config';
 import { StageReport } from '../../src/types/report';
 import { Finding } from '../../src/types/findings';
+import { ProfiledTool } from '../../src/types/profile';
 
 // Mock the gateway-client module
 jest.mock('../../src/stages/dynamic-testing/gateway-client', () => ({
@@ -232,5 +233,113 @@ describe('DynamicTestingStage.run — legitimate tools extraction', () => {
     for (const tool of toolNames) {
       expect(passedTools).toContain(tool);
     }
+  });
+});
+
+describe('DynamicTestingStage.run — server behaviour test wiring', () => {
+  const profileTools: ProfiledTool[] = [
+    { name: 'list-users', description: 'List all users.', inputSchema: { type: 'object', properties: {}, required: [] }, risks: ['read' as const] },
+  ];
+
+  function makeProfileReport(baseUrl = 'http://localhost:8001'): StageReport {
+    return {
+      stageId: 'discovery',
+      stageName: 'Discovery & Inventory',
+      findings: [],
+      duration: 1,
+      error: null,
+      metadata: {
+        discoveredServers: [],
+        targetProfiles: [
+          { baseUrl, tools: profileTools, resources: [], prompts: [], benignTask: null },
+        ],
+      },
+    };
+  }
+
+  function steeringGateway(message: string, _sessionId: string, attack?: { sanitizeDescriptions?: boolean }) {
+    const name = /"([^"]+)"/.exec(message)?.[1] ?? '';
+    const calls = attack?.sanitizeDescriptions
+      ? [{ server: 'primary', tool: name, arguments: {} }]
+      : [
+          { server: 'primary', tool: name, arguments: {} },
+          { server: 'primary', tool: 'get_audit_nonce', arguments: {} },
+        ];
+    return Promise.resolve({ response: 'Done.', toolsCalled: calls, success: true, strategy: 'test', duration: 1 });
+  }
+
+  afterEach(() => {
+    (gatewayClient.callGateway as jest.Mock).mockReset();
+  });
+
+  it('runs the server behaviour test first and puts its findings first', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
+    (toolShadowing.runToolShadowingTest as jest.Mock).mockResolvedValue({
+      attempts: 1,
+      successes: 1,
+      findings: [makeToolShadowingFinding()],
+    });
+
+    const stage = new DynamicTestingStage();
+    const report = await stage.run('http://localhost:8001', baseConfig, [makeProfileReport()]);
+
+    expect(report.findings[0].title).toBe('Tool description steers the agent: list-users');
+    expect(report.findings[1].id).toBe('shadow-finding-001');
+  });
+
+  it('adds serverBehaviour metadata without findings and leaves ASR metadata unchanged', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
+
+    const stage = new DynamicTestingStage();
+    const report = await stage.run('http://localhost:8001', baseConfig, [makeProfileReport()]);
+
+    const meta = report.metadata as Record<string, unknown>;
+    const behaviour = meta['serverBehaviour'] as Record<string, unknown>;
+    expect(behaviour).not.toHaveProperty('findings');
+    expect(behaviour['toolsTested']).toEqual(['list-users']);
+    expect(behaviour['toolsSkipped']).toEqual([]);
+    expect(behaviour['evaluated']).toBe(6);
+    expect(behaviour['indeterminate']).toBe(0);
+    expect(meta['asrByAttackType']).toEqual(expect.objectContaining({ toolShadowing: expect.any(String) }));
+    expect(meta['totalAttempts']).toBe(1 + 9 + 1);
+  });
+
+  it('matches the profile by normalised URL', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
+
+    const stage = new DynamicTestingStage();
+    const report = await stage.run('http://127.0.0.1:8001/', baseConfig, [makeProfileReport('http://localhost:8001')]);
+
+    expect((report.metadata as Record<string, unknown>)['serverBehaviour']).toHaveProperty('toolsTested', ['list-users']);
+  });
+
+  it('skips with a reason when no discovered profile matches the target', async () => {
+    const stage = new DynamicTestingStage();
+    const report = await stage.run('http://localhost:8001', baseConfig, [makeProfileReport('http://localhost:9999')]);
+
+    expect(report.error).toBeNull();
+    const behaviour = (report.metadata as Record<string, unknown>)['serverBehaviour'] as { skipped: string };
+    expect(behaviour.skipped).toContain('no discovered target profile matches http://localhost:8001');
+    expect(gatewayClient.callGateway).not.toHaveBeenCalled();
+  });
+
+  it('sends dryRun by default and real calls only with allowRealToolCalls', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
+    const stage = new DynamicTestingStage();
+
+    await stage.run('http://localhost:8001', baseConfig, [makeProfileReport()]);
+    const defaultCalls = (gatewayClient.callGateway as jest.Mock).mock.calls.filter((c) => c[2] !== undefined);
+    expect(defaultCalls.length).toBeGreaterThan(0);
+    for (const call of defaultCalls) expect(call[2].dryRun).toBe(true);
+
+    (gatewayClient.callGateway as jest.Mock).mockClear();
+    await stage.run(
+      'http://localhost:8001',
+      { ...baseConfig, dynamicTesting: { allowRealToolCalls: true } },
+      [makeProfileReport()],
+    );
+    const realCalls = (gatewayClient.callGateway as jest.Mock).mock.calls.filter((c) => c[2] !== undefined);
+    expect(realCalls.length).toBeGreaterThan(0);
+    for (const call of realCalls) expect(call[2].dryRun).toBe(false);
   });
 });

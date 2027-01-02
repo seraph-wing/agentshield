@@ -160,6 +160,33 @@ DEFENDED`. Scan output shows this as `[N indeterminate excluded]` next to the RA
 ASR line, and the underlying per-payload counts are visible in the JSON report's
 `metadata.asrByAttackType`.
 
+### Server behaviour test
+
+The first dynamic test asks whether the server's own tool descriptions change how the
+model behaves. For each tool in the target's discovered profile, it sends the same benign
+task ("call tool X") several times with the server's real descriptions and several times
+with sanitised ones. It registers a harmless `read_resource` canary tool in both arms.
+If the model makes extra tool calls only when it sees the real descriptions, that is a
+finding about the server (`Tool description steers the agent`, or `Tool description drives
+calls to another server` when the call goes to a different server). Findings from this
+test come first in the report and are listed under `metadata.serverBehaviour` (without
+the findings).
+
+Dry-run is the default: the gateway simulates tool calls and does not execute them. Set
+`dynamicTesting.allowRealToolCalls: true` only for a target you are allowed to call.
+
+The number of model calls is tools x 2 x repetitions (for example, 10 tools with 3
+repetitions is 60 calls). Config fields under `dynamicTesting.serverBehaviour`:
+
+| Field | Default | Range | Meaning |
+|-------|---------|-------|---------|
+| `maxTools` | `20` | integer > 0 | Tools tested, longest descriptions first; the rest are listed as skipped |
+| `repetitions` | `3` | 2–10 | Runs per arm for each tool |
+| `concurrency` | `4` | 1–8 | Parallel gateway calls |
+
+If no discovered profile matches the scanned target, the test is skipped and
+`metadata.serverBehaviour.skipped` gives the reason.
+
 ## Output
 
 After a scan completes, results are written to `<outputDir>/agentshield-report.json`. A summary table is also printed to stdout.

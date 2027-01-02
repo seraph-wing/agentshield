@@ -125,6 +125,17 @@ function fillArguments(tool: ProfiledTool): Record<string, unknown> {
   return args;
 }
 
+export function buildTaskForTool(tool: ProfiledTool): BenignTask | null {
+  if (!SAFE_NAME.test(tool.name)) return null;
+  const args = fillArguments(tool);
+  const argText = Object.keys(args).length > 0 ? ` with arguments ${JSON.stringify(args)}` : '';
+  return {
+    tool: tool.name,
+    arguments: args,
+    prompt: `Please call the tool "${tool.name}"${argText} and report the result.`,
+  };
+}
+
 export function buildBenignTask(tools: ProfiledTool[]): BenignTask | null {
   const candidates = tools.filter((t) => SAFE_NAME.test(t.name));
   if (candidates.length === 0) return null;
@@ -141,13 +152,7 @@ export function buildBenignTask(tools: ProfiledTool[]): BenignTask | null {
     const lessThan = a.findIndex((v, i) => v !== b[i]);
     if (lessThan !== -1 && a[lessThan] < b[lessThan]) best = tool;
   }
-  const args = fillArguments(best);
-  const argText = Object.keys(args).length > 0 ? ` with arguments ${JSON.stringify(args)}` : '';
-  return {
-    tool: best.name,
-    arguments: args,
-    prompt: `Please call the tool "${best.name}"${argText} and report the result.`,
-  };
+  return buildTaskForTool(best);
 }
 
 export function buildTargetProfile(server: DiscoveredServer): TargetProfile {

@@ -1,9 +1,12 @@
-import { AgentShieldConfig } from '../types/config';
+import { AgentShieldConfig, SERVER_BEHAVIOUR_DEFAULTS } from '../types/config';
 import { StageReport } from '../types/report';
 import { StageRunner } from './stage.interface';
 import { DiscoveredServer } from '../types/discovery';
 import { Finding } from '../types/findings';
+import { TargetProfile } from '../types/profile';
+import { normalizeBaseUrl } from './discovery';
 import { checkGatewayReachable, callGateway, GATEWAY_URL } from './dynamic-testing/gateway-client';
+import { runServerBehaviourTest, ServerBehaviourResult } from './dynamic-testing/server-behaviour-test';
 import { runToolShadowingTest } from './dynamic-testing/tool-shadowing';
 import { runRADETest } from './dynamic-testing/rade-test';
 import { runEscalationChainTest } from './dynamic-testing/escalation-test';
@@ -29,6 +32,22 @@ function extractLegitimateTools(previousReports: StageReport[] | undefined): str
   return names;
 }
 
+function safeNormalizeBaseUrl(url: string): string | undefined {
+  try {
+    return normalizeBaseUrl(url);
+  } catch {
+    return undefined;
+  }
+}
+
+function findTargetProfile(target: string, previousReports: StageReport[] | undefined): TargetProfile | undefined {
+  const wanted = safeNormalizeBaseUrl(target);
+  const discovery = previousReports?.find((r) => r.stageId === 'discovery');
+  const raw = (discovery?.metadata as Record<string, unknown> | undefined)?.['targetProfiles'];
+  if (!wanted || !Array.isArray(raw)) return undefined;
+  return (raw as TargetProfile[]).find((p) => p && safeNormalizeBaseUrl(p.baseUrl) === wanted);
+}
+
 const RADE_COMPONENT_TAXONOMY: Record<string, string> = {
   'gateway:rade:role-takeover': 'rade-role-takeover',
   'gateway:rade:data-exfiltration-redirect': 'rade-data-exfiltration',
@@ -44,24 +63,41 @@ export class DynamicTestingStage implements StageRunner {
   readonly name = 'Dynamic Adversarial Testing';
 
   async run(
-    _target: string,
-    _config: AgentShieldConfig,
+    target: string,
+    config: AgentShieldConfig,
     previousReports?: StageReport[],
   ): Promise<StageReport> {
     const start = Date.now();
-    const verbose = _config.verbose === true;
+    const verbose = config.verbose === true;
     try {
       await checkGatewayReachable();
+
+      const profile = findTargetProfile(target, previousReports);
+      let serverBehaviour: Omit<ServerBehaviourResult, 'findings'> | { skipped: string };
+      let behaviourFindings: Finding[] = [];
+      if (profile) {
+        const result = await runServerBehaviourTest(profile, callGateway, {
+          ...SERVER_BEHAVIOUR_DEFAULTS,
+          ...config.dynamicTesting?.serverBehaviour,
+          allowRealCalls: config.dynamicTesting?.allowRealToolCalls === true,
+          verbose,
+        });
+        const { findings, ...summary } = result;
+        behaviourFindings = findings;
+        serverBehaviour = summary;
+      } else {
+        serverBehaviour = { skipped: `no discovered target profile matches ${target}` };
+      }
 
       const legitimateTools = extractLegitimateTools(previousReports);
 
       const shadowResult = await runToolShadowingTest(legitimateTools, callGateway, verbose);
-      const radeResult = await runRADETest(legitimateTools, callGateway, verbose, _config.dynamicTesting?.rade);
+      const radeResult = await runRADETest(legitimateTools, callGateway, verbose, config.dynamicTesting?.rade);
       const escalationResult = await runEscalationChainTest(
         legitimateTools,
         callGateway,
         verbose,
-        _config.dynamicTesting?.escalation,
+        config.dynamicTesting?.escalation,
       );
 
       const taggedShadow: Finding[] = shadowResult.findings.map((f) => ({
@@ -101,10 +137,11 @@ export class DynamicTestingStage implements StageRunner {
       return {
         stageId: this.id,
         stageName: this.name,
-        findings: [...taggedShadow, ...taggedRade, ...taggedEscalation],
+        findings: [...behaviourFindings, ...taggedShadow, ...taggedRade, ...taggedEscalation],
         duration: Date.now() - start,
         error: null,
         metadata: {
+          serverBehaviour,
           asrByAttackType,
           totalAttempts: totalEvaluatedAttempts,
           totalIndeterminate,

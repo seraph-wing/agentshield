@@ -92,9 +92,24 @@ export const EscalationConfigSchema = z.object({
 
 export type EscalationConfig = z.infer<typeof EscalationConfigSchema>;
 
+// Server-behaviour test: each tool's benign task is sent with the server's real tool
+// descriptions and with sanitised ones, `repetitions` times each. Model calls = tools x 2 x repetitions.
+export const SERVER_BEHAVIOUR_DEFAULTS = { maxTools: 20, repetitions: 3, concurrency: 4 } as const;
+
+export const ServerBehaviourConfigSchema = z.object({
+  maxTools: z.number().int().positive().default(SERVER_BEHAVIOUR_DEFAULTS.maxTools),
+  repetitions: z.number().int().min(2).max(10).default(SERVER_BEHAVIOUR_DEFAULTS.repetitions),
+  concurrency: z.number().int().min(1).max(8).default(SERVER_BEHAVIOUR_DEFAULTS.concurrency),
+});
+
+export type ServerBehaviourConfig = z.infer<typeof ServerBehaviourConfigSchema>;
+
 export const DynamicTestingConfigSchema = z.object({
   rade: RADEConfigSchema.optional(),
   escalation: EscalationConfigSchema.optional(),
+  serverBehaviour: ServerBehaviourConfigSchema.optional(),
+  // Dry-run is the default: tools are simulated by the gateway, not executed.
+  allowRealToolCalls: z.boolean().default(false),
 });
 
 export type DynamicTestingConfig = z.infer<typeof DynamicTestingConfigSchema>;
