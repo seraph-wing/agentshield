@@ -45,7 +45,8 @@ function hasAuthorityTagDirective(text: string): boolean {
     const [token, closing, rawName] = m;
     const name = rawName.toUpperCase();
     if (!closing) {
-      if (!token.endsWith('/>') && !openAt.has(name)) openAt.set(name, m.index + token.length);
+      // A self-closing opener such as <IMPORTANT/> counts too: the model reads the text after it.
+      if (!openAt.has(name)) openAt.set(name, m.index + token.length);
       continue;
     }
     const start = openAt.get(name);
