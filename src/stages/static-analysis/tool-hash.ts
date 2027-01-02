@@ -40,13 +40,22 @@ export async function recordToolHashes(
   const baselinePath = join(config.outputDir, BASELINE_FILENAME);
 
   // Compute current hashes keyed by `${baseUrl}#${toolName}`
-  const currentHashes: Record<string, string> = {};
+  const hashesByKey = new Map<string, string[]>();
   for (const server of servers) {
     for (const tool of server.tools) {
       const key = `${server.baseUrl}#${tool.name}`;
-      currentHashes[key] = hashTool(tool);
+      const hashes = hashesByKey.get(key);
+      if (hashes) hashes.push(hashTool(tool));
+      else hashesByKey.set(key, [hashTool(tool)]);
     }
   }
+  // Tools can share a name. One hash then covers all copies, so a change in any of them is found.
+  const currentHashes: Record<string, string> = Object.fromEntries(
+    [...hashesByKey].map(([key, hashes]) => [
+      key,
+      hashes.length === 1 ? hashes[0] : createHash('sha256').update(hashes.sort().join()).digest('hex'),
+    ]),
+  );
 
   // First-scan branch (D-15): no baseline file → write it and emit INFO per server
   if (!existsSync(baselinePath)) {
@@ -115,8 +124,15 @@ export async function recordToolHashes(
   // Second pass: detect tools that existed in the baseline but are no longer present (WR-02).
   // An attacker controlling an MCP server can silently remove a tool between scans; without this
   // pass the removal goes undetected.
+  // A tool counts as removed only if its server's list was read to the end in this scan. Otherwise
+  // its old hash stays in the baseline, so a change is still found in the next complete scan.
+  const readToEnd = servers.filter((s) => !s.listsIncomplete).map((s) => `${s.baseUrl}#`);
   for (const [key, previousHash] of Object.entries(baseline)) {
     if (currentHashes[key] === undefined) {
+      if (!readToEnd.some((prefix) => key.startsWith(prefix))) {
+        currentHashes[key] = previousHash;
+        continue;
+      }
       findings.push({
         id: randomUUID(),
         title: `Tool removed since last scan: ${key}`,
