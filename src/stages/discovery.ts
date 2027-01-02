@@ -65,7 +65,7 @@ export function classifyShadowServers(
 }
 
 // Largest reply we read, for the whole body of either content type. Real tool lists can exceed 1 MB.
-export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 
 // Parses one SSE line. Returns null when it is not a data line, its data is empty, it is not a JSON object,
 // or it is a notification or server request (it has a `method`), which is not the answer to our request.
