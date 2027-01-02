@@ -11,8 +11,10 @@ agentshield's attack payloads are sent through. A minimal, self-contained implem
 in [`gateway/`](gateway/README.md); it's a separate npm project (its own `package.json`,
 `node_modules`, test suite) — see its README for setup and known limitations.
 
-The gateway's base URL defaults to `http://localhost:8005`. Set `AGENTSHIELD_GATEWAY_URL` (a
-trailing slash is fine) to point agentshield at a gateway running elsewhere. Per-request
+The gateway's base URL defaults to `http://localhost:8005`. If you run it on another port, set
+`AGENTSHIELD_GATEWAY_URL` (a trailing slash is fine). The gateway only accepts connections from the
+same machine. Use `localhost` in the URL, not `127.0.0.1`: on some systems the gateway listens on
+IPv6 only. Per-request
 `attack` controls (dry-run, description sanitising, canary tools, result injection) are
 documented in [`gateway/README.md`](gateway/README.md#attack-controls-optional-attack-object-issue-18).
 
