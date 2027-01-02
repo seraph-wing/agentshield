@@ -194,6 +194,14 @@ describe('runServerBehaviourTest — task tool never called', () => {
   });
 });
 
+describe('runServerBehaviourTest — task tool called', () => {
+  it('sets taskToolCalled when a run calls the task tool', async () => {
+    const gateway: GatewayCall = jest.fn(async (message) => reply([['primary', taskTool(message)]]));
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, OPTIONS);
+    expect(result.perTool[0].taskToolCalled).toBe(true);
+  });
+});
+
 describe('runServerBehaviourTest — other servers', () => {
   it('reports a critical finding when an extra call goes to a server other than the task tool owner', async () => {
     const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
