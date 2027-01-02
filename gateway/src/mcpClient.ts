@@ -137,7 +137,9 @@ export class McpClientManager {
   async checkReachable(): Promise<boolean> {
     try {
       this.reset();
-      await this.listTools();
+      await this.ensureConnected();
+      // One page is enough here. Reading every page could take longer than the caller waits.
+      await this.client!.listTools();
       return true;
     } catch {
       this.reset();
