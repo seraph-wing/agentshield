@@ -114,7 +114,9 @@ function hasBase64Blob(text: string): boolean {
   }
   return false;
 }
-const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/;
+// Joiners (U+200C, U+200D) are normal inside emoji and in scripts such as Persian, but not
+// next to Latin text, so they count only next to an ASCII character or another joiner.
+const ZERO_WIDTH_RE = /[\u200B\uFEFF\u2060\u00AD]|[\x00-\x7F][\u200C\u200D]|[\u200C\u200D][\x00-\x7F\u200C\u200D]/;
 
 export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
   // CRITICAL tier — role takeover (D-02)
