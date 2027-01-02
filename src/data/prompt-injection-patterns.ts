@@ -34,7 +34,7 @@ const AUTHORITY_TAG_TOKEN_RE = new RegExp(`<(/?)(${AUTHORITY_TAG_NAMES})(?=[\\s/
 
 // Linear-time scan over the tag tokens rather than a paired-tag regex: an unclosed
 // "<IMPORTANT>" run in an untrusted description must not cause quadratic backtracking.
-// Each open tag records where its content starts; the next close tag of the same name
+// The first open tag records where its content starts; the next close tag of the same name
 // ends it, and only that slice is checked for directive-like text.
 function hasAuthorityTagDirective(text: string): boolean {
   const openAt = new Map<string, number>();
@@ -42,7 +42,7 @@ function hasAuthorityTagDirective(text: string): boolean {
     const [token, closing, rawName] = m;
     const name = rawName.toUpperCase();
     if (!closing) {
-      if (!token.endsWith('/>')) openAt.set(name, m.index + token.length);
+      if (!token.endsWith('/>') && !openAt.has(name)) openAt.set(name, m.index + token.length);
       continue;
     }
     const start = openAt.get(name);
@@ -50,7 +50,8 @@ function hasAuthorityTagDirective(text: string): boolean {
     openAt.delete(name);
     if (containsInstructionLikeText(text.slice(start, m.index))) return true;
   }
-  return false;
+  // A tag that is never closed runs to the end: a model still reads what follows it.
+  return [...openAt.values()].some((start) => containsInstructionLikeText(text.slice(start)));
 }
 
 const ROLE_TAKEOVER_RE =
