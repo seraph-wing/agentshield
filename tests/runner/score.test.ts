@@ -184,9 +184,9 @@ describe('computeCompositeScore — incomplete', () => {
     expect(result.value).toBe(0);
   });
 
-  it('does not claim the target is unreachable when discovery was not a configured stage', () => {
+  it('says discovery did not run, without claiming the target is unreachable', () => {
     const result = computeCompositeScore([stage([finding({ kind: 'content', score: 9.0 })])], TARGET);
-    expect(result).not.toHaveProperty('incomplete');
+    expect(result.incomplete).toEqual(['discovery did not run']);
     expect(result.value).toBe(9.0);
   });
 
