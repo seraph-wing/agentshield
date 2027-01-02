@@ -210,6 +210,17 @@ describe('probeMcpServer (hostile lists, over real HTTP)', () => {
     }
   });
 
+  it.each([[1, true], [{}, true], [null, undefined], ['', undefined]])(
+    'with nextCursor %j, marks the lists incomplete: %s',
+    async (nextCursor, incomplete) => {
+      const url = await start((_cursor, res) =>
+        res.end(JSON.stringify({ result: { tools: [{ name: 'first' }], nextCursor } })));
+      const found = await probeMcpServer(url, 2000);
+      expect(found!.tools.map((t) => t.name)).toEqual(['first']);
+      expect(found!.listsIncomplete).toBe(incomplete);
+    },
+  );
+
   it('keeps page 1 and marks the lists incomplete when a later page fails', async () => {
     const url = await start((cursor, res) => {
       if (cursor) res.statusCode = 500;
