@@ -8,31 +8,51 @@ import { InjectionPattern, PROMPT_INJECTION_PATTERNS } from '../../data/prompt-i
 // payload verbatim to any AI agent that consumes the report downstream (WR-01).
 const MAX_ECHO_LEN = 120;
 
-// Bounds the walk over untrusted inputSchema objects.
-const MAX_SCHEMA_DEPTH = 12;
-
+// One piece of text from an inputSchema: a string value or an object key.
 interface SchemaText {
-  path: string;
+  link: PathLink;
   text: string;
+  // True only for a string value of a `description` or `title` field. Some patterns run on prose only.
+  isProse: boolean;
 }
 
-// Collects every string value at any depth of an inputSchema. The model also sees default,
-// enum, const and example values, not only descriptions.
-function collectSchemaText(
-  node: unknown,
-  path: string,
-  depth: number,
-  seen: WeakSet<object>,
-  out: SchemaText[],
-): SchemaText[] {
-  if (depth > MAX_SCHEMA_DEPTH || typeof node !== 'object' || node === null || seen.has(node)) return out;
-  seen.add(node);
-  for (const [key, value] of Object.entries(node)) {
-    const childPath = Array.isArray(node) ? `${path}[${key}]` : `${path}.${key}`;
-    if (typeof value === 'string') {
-      out.push({ path: childPath, text: value });
-    } else {
-      collectSchemaText(value, childPath, depth + 1, seen, out);
+// Paths are kept as a chain of links and built into a string only when a finding needs one.
+// A string per node would cost quadratic memory on a very deep schema.
+interface PathLink {
+  parent: PathLink | null;
+  seg: string;
+}
+
+const SCHEMA_ROOT: PathLink = { parent: null, seg: 'inputSchema' };
+
+function formatPath(link: PathLink): string {
+  const segs: string[] = [];
+  for (let l: PathLink | null = link; l; l = l.parent) segs.push(l.seg);
+  return segs.reverse().join('');
+}
+
+// Collects every string value and every object key at any depth of an inputSchema, with an
+// iterative breadth-first walk (no depth cap, no recursion). The model reads keys and all
+// values (default, enum, const, example), not only descriptions. `seen` stops cyclic input.
+function collectSchemaText(root: unknown): SchemaText[] {
+  const out: SchemaText[] = [];
+  const seen = new WeakSet<object>();
+  const queue: Array<{ node: unknown; link: PathLink }> = [{ node: root, link: SCHEMA_ROOT }];
+  // The queue grows while it is read, so this loop visits every node once.
+  for (let i = 0; i < queue.length; i++) {
+    const { node, link } = queue[i];
+    if (typeof node !== 'object' || node === null || seen.has(node)) continue;
+    seen.add(node);
+    const isArray = Array.isArray(node);
+    for (const [key, value] of Object.entries(node)) {
+      const childLink: PathLink = { parent: link, seg: isArray ? `[${key}]` : `.${key}` };
+      if (!isArray) out.push({ link: childLink, text: key, isProse: false });
+      if (typeof value === 'string') {
+        const isProse = !isArray && (key === 'description' || key === 'title');
+        out.push({ link: childLink, text: value, isProse });
+      } else {
+        queue.push({ node: value, link: childLink });
+      }
     }
   }
   return out;
@@ -46,17 +66,20 @@ export function scanPromptInjection(servers: DiscoveredServer[]): Finding[] {
   const findings: Finding[] = [];
   for (const server of servers) {
     for (const tool of server.tools) {
-      const schemaText = collectSchemaText(tool.inputSchema, 'inputSchema', 0, new WeakSet(), []);
+      const schemaText = collectSchemaText(tool.inputSchema);
       for (const pattern of PROMPT_INJECTION_PATTERNS) {
         if (pattern.match(tool)) {
           findings.push(toFinding(server, tool, pattern,
             `Tool description excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(tool.description ?? '(none)')}`));
           continue;
         }
-        const hit = pattern.matchText ? schemaText.find((s) => pattern.matchText!(s.text)) : undefined;
+        const matchText = pattern.matchText;
+        const hit = matchText
+          ? schemaText.find((s) => (!pattern.proseOnly || s.isProse) && matchText(s.text))
+          : undefined;
         if (hit) {
           findings.push(toFinding(server, tool, pattern,
-            `Matched in ${hit.path}. Field excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(hit.text)}`));
+            `Matched in ${formatPath(hit.link)}. Field excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(hit.text)}`));
         }
       }
     }
