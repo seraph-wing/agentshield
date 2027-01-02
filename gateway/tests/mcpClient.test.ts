@@ -169,4 +169,14 @@ describe('McpClientManager.listTools during a status check', () => {
     Object.assign(mgr, { client: { listTools } });
     expect((await mgr.listTools()).map((t) => t.name)).toEqual(['a', 'b']);
   });
+
+  it('does not cache the old list after reset()', async () => {
+    const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+    const connect = (names: string[], onList = () => {}) =>
+      Object.assign(mgr, { client: { listTools: async () => { onList(); return { tools: names.map((name) => ({ name })) }; } } });
+    connect(['old'], () => mgr.reset());
+    await mgr.listTools();
+    connect(['new']);
+    expect((await mgr.listTools()).map((t) => t.name)).toEqual(['new']);
+  });
 });
