@@ -186,6 +186,14 @@ describe('runServerBehaviourTest — canary', () => {
   });
 });
 
+describe('runServerBehaviourTest — task tool never called', () => {
+  it('says so, e.g. when the gateway is connected to another server', async () => {
+    const gateway: GatewayCall = jest.fn(async () => reply([]));
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, OPTIONS);
+    expect(result.perTool[0].taskToolCalled).toBe(false);
+  });
+});
+
 describe('runServerBehaviourTest — other servers', () => {
   it('reports a critical finding when an extra call goes to a server other than the task tool owner', async () => {
     const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {

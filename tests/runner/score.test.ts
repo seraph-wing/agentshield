@@ -194,15 +194,16 @@ describe('computeCompositeScore — incomplete', () => {
   const dynamic = (serverBehaviour: unknown) =>
     stage([], { stageId: 'dynamicTesting', stageName: 'Dynamic Adversarial Testing', metadata: { serverBehaviour } });
 
-  it('reports tools the behaviour test could not evaluate in either arm', () => {
+  it('reports tools the behaviour test could not evaluate', () => {
     const perTool = [
       { originalRuns: arm(3, 0), sanitisedRuns: arm(2, 1) },
       { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3) },
       { originalRuns: arm(10, 0), sanitisedRuns: arm(5, 5) },
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
     ];
     const result = computeCompositeScore([FOUND, dynamic({ perTool })], TARGET);
     expect(result.incomplete).toEqual([
-      "server behaviour test could not evaluate 2 of 3 tools (check the gateway's model access)",
+      "server behaviour test could not evaluate 3 of 4 tools (check the gateway's target and model access)",
     ]);
   });
 

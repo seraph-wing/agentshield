@@ -55,9 +55,11 @@ function behaviourGaps(stages: StageReport[]): string[] {
     | undefined;
   if (behaviour?.skipped) return ['server behaviour test skipped'];
   const tools = behaviour?.perTool ?? [];
-  const failed = tools.filter((t) => tooFewRuns(t.originalRuns) || tooFewRuns(t.sanitisedRuns)).length;
+  const failed = tools.filter(
+    (t) => t.taskToolCalled === false || tooFewRuns(t.originalRuns) || tooFewRuns(t.sanitisedRuns),
+  ).length;
   return failed > 0
-    ? [`server behaviour test could not evaluate ${failed} of ${tools.length} tools (check the gateway's model access)`]
+    ? [`server behaviour test could not evaluate ${failed} of ${tools.length} tools (check the gateway's target and model access)`]
     : [];
 }
 
