@@ -25,6 +25,33 @@ describe('McpClientManager.listTools (paging)', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('stopped early after 1 tools'));
   });
 
+  it('reads the list again after a later page failed once', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let failNext = true;
+    const listTools = vi.fn(async (params?: { cursor?: string }) => {
+      if (params?.cursor === undefined) return { tools: [{ name: 'a' }], nextCursor: 'p2' };
+      if (failNext) {
+        failNext = false;
+        throw new Error('HTTP 500');
+      }
+      return { tools: [{ name: 'b' }] };
+    });
+    const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+    Object.assign(mgr, { client: { listTools } });
+    expect((await mgr.listTools()).map((t) => t.name)).toEqual(['a']);
+    expect((await mgr.listTools()).map((t) => t.name)).toEqual(['a', 'b']);
+  });
+
+  it('caches a list cut at the page limit', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let n = 0;
+    const pages: Page[] = Array.from({ length: 60 }, () => ({ tools: [{ name: `t${n++}` }], nextCursor: 'more' }));
+    const { mgr, listTools } = managerWith(pages);
+    await mgr.listTools();
+    await mgr.listTools();
+    expect(listTools).toHaveBeenCalledTimes(50);
+  });
+
   it('throws when the first page fails', async () => {
     const { mgr } = managerWith([new Error('HTTP 500')]);
     await expect(mgr.listTools()).rejects.toThrow('HTTP 500');

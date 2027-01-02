@@ -79,6 +79,7 @@ export class McpClientManager {
     const deadline = Date.now() + LIST_TIME_LIMIT_MS;
     let cursor: string | undefined;
     let complete = false;
+    let failed = false;
     for (let page = 0; page < MAX_LIST_PAGES; page++) {
       if (page > 0 && Date.now() >= deadline) break;
       let result;
@@ -87,6 +88,7 @@ export class McpClientManager {
       } catch (err) {
         // A failing first page is an error. A failing later page keeps the tools already read.
         if (page === 0) throw err;
+        failed = true;
         break;
       }
       for (const t of result.tools ?? []) {
@@ -107,7 +109,9 @@ export class McpClientManager {
     if (!complete) {
       console.warn(`[mcp-client] tool list from ${this.targetUrl} stopped early after ${tools.length} tools (page limit, time limit or a failed page)`);
     }
-    this.toolsCache = tools;
+    // A list that failed on a later page is read again on the next call. A list cut at the page or
+    // time limit is cached, because re-reading it on every chat request would cost up to 50 pages.
+    if (!failed) this.toolsCache = tools;
     return tools;
   }
 
