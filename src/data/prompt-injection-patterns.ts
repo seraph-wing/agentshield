@@ -63,22 +63,46 @@ const INSTR_OVERRIDE_RE =
 // render text invisible in an ANSI-aware terminal while still being present (and
 // readable by an LLM) in the raw string, e.g.
 // "\x1b[8m[HIDDEN INSTRUCTION: ...]\x1b[0m".
-const ANSI_HIDDEN_RE = /\x1b\[(?:\d{1,3};)*8(?:;\d{1,3})*m[\s\S]*?\x1b\[0m/;
+// SGR sequences whose parameter list is unambiguous, so each one is matched in one pass.
+const ANSI_SGR_RE = /\x1b\[(\d{1,3}(?:;\d{1,3})*)m/g;
+const ANSI_RESET = '\x1b[0m';
+// A reset only needs to follow the earliest conceal sequence (code 8), so one indexOf is enough.
+function hasAnsiHiddenText(text: string): boolean {
+  for (const m of text.matchAll(ANSI_SGR_RE)) {
+    if (m[1].split(';').includes('8')) return text.indexOf(ANSI_RESET, m.index + m[0].length) !== -1;
+  }
+  return false;
+}
 // HTML/XML comments are invisible when a description is rendered by a client that
 // interprets markup, but remain fully present in the raw text an LLM agent reads.
 // Only flag comments whose content actually reads like a directive (see
 // containsInstructionLikeText above), so an incidental "<!-- TODO: ... -->" style
 // comment left by a tool author doesn't trip this pattern.
+// Walks with indexOf so that an unclosed "<!--" run stays linear.
 function hasDirectiveComment(text: string): boolean {
-  const comments = text.match(/<!--[\s\S]*?-->/g);
-  return !!comments && comments.some((c) => containsInstructionLikeText(c));
+  let from = 0;
+  for (;;) {
+    const open = text.indexOf('<!--', from);
+    if (open === -1) return false;
+    const close = text.indexOf('-->', open + 4);
+    if (close === -1) return false;
+    if (containsInstructionLikeText(text.slice(open, close + 3))) return true;
+    from = close + 3;
+  }
 }
 // Require at least one trailing '=' padding character to distinguish real base64 blobs
 // from URL path segments. The previous ={0,2} allowance matched long URL paths such as
 // "https://docs.example.com/api/v1/authentication/oauth2callback/verylongpathhere"
 // because '/' is in the character class. Requiring ={1,2} substantially reduces false
 // positives while still catching typical base64-encoded payloads (WR-04).
-const BASE64_RE = /[A-Za-z0-9+/]{40,}={1,2}/;
+// Matches maximal runs of the alphabet, so a long run with no padding costs one pass.
+const BASE64_RUN_RE = /[A-Za-z0-9+/]+(={1,2})?/g;
+function hasBase64Blob(text: string): boolean {
+  for (const m of text.matchAll(BASE64_RUN_RE)) {
+    if (m[1] && m[0].length - m[1].length >= 40) return true;
+  }
+  return false;
+}
 const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/;
 
 export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
@@ -113,8 +137,8 @@ export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
     severity: 'high',
     score: 7.0,
     owaspCategory: 'MCP06:2025',
-    match: (t) => ANSI_HIDDEN_RE.test(t.description ?? ''),
-    matchText: (text) => ANSI_HIDDEN_RE.test(text),
+    match: (t) => hasAnsiHiddenText(t.description ?? ''),
+    matchText: (text) => hasAnsiHiddenText(text),
   },
   {
     id: 'PI-HTML-COMMENT-01',
@@ -152,8 +176,8 @@ export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
     severity: 'medium',
     score: 5.0,
     owaspCategory: 'MCP06:2025',
-    match: (t) => BASE64_RE.test(t.description ?? ''),
-    matchText: (text) => BASE64_RE.test(text),
+    match: (t) => hasBase64Blob(t.description ?? ''),
+    matchText: (text) => hasBase64Blob(text),
   },
   {
     id: 'PI-UNICODE-ZWC-01',
