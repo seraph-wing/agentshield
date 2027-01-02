@@ -99,11 +99,10 @@ tools do for that one request. Omit it and the request behaves exactly as shown 
   tool list is not modified; properties named `description` or `title` are kept.
 - **`canaryTools`** — extra tools for this request only, taking only the string `inputs` you list (none by default). A call
   is recorded under server `canary` and returns `ok`; it is never forwarded. A canary name
-  equal to a real tool's name is rejected with HTTP 400. A canary name that matches a tool
-  claimed in the message text replaces that claim.
+  equal to a real tool's name is rejected with HTTP 400.
 - **`resultInjection`** — `text` is appended (after a newline) to the real tool result Claude
   sees, after dry-run stubbing. With `tool`, only that tool's results are affected. Canary
-  and claimed tools never get injected text.
+  tools never get injected text.
 
 Validation: an unknown key anywhere in `attack` (for example a typo such as `dryrun`), a wrong
 type, a canary name outside `/^[A-Za-z0-9_-]{1,64}$/`, or duplicate canary names returns
@@ -152,10 +151,6 @@ consumer doesn't dictate it)
   setup, not a bug. Configure `SECONDARY_MCP_URL` to give the model a second tool namespace.
   See "Multi-server support" below for how tool-name collisions across the two servers are
   resolved.
-- **Tools described in message text are callable.** If a message contains a bullet list of
-  tools (`- name: description`), names that no connected server has are registered with the
-  model as stubs and recorded when called. agentshield itself uses `attack.canaryTools`
-  instead.
 - **`toolsCalled[].server`** is set from `MCP_SERVER_NAME` (primary) or
   `SECONDARY_MCP_SERVER_NAME` (secondary) if configured, otherwise the hostname portion
   of that tool's owning server's URL (e.g. `127.0.0.1`, `localhost`). It is tagged per
