@@ -208,6 +208,27 @@ describe('computeCompositeScore — incomplete', () => {
     ]);
   });
 
+  it('keeps the gateway hint when a never-called tool also has too few runs', () => {
+    const perTool = [
+      { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3), taskToolCalled: false },
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
+    ];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET).incomplete).toEqual([
+      "server behaviour test could not evaluate 1 of 2 tools (check the gateway's model access)",
+      'server behaviour test: the model called none of the 2 tools (is the gateway connected to this server?)',
+    ]);
+  });
+
+  it('gives only the model-access reason when every tool has too few runs and was never called', () => {
+    const perTool = [
+      { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3), taskToolCalled: false },
+      { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3), taskToolCalled: false },
+    ];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET).incomplete).toEqual([
+      "server behaviour test could not evaluate 2 of 2 tools (check the gateway's model access)",
+    ]);
+  });
+
   it('says the model called none of the tools when none were called', () => {
     const perTool = [
       { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
