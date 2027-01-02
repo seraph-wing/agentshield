@@ -35,7 +35,6 @@ export class DynamicTestingStage implements StageRunner {
   ): Promise<StageReport> {
     const start = Date.now();
     const verbose = config.verbose === true;
-    const allowRealCalls = config.dynamicTesting?.allowRealToolCalls === true;
     try {
       await checkGatewayReachable();
 
@@ -46,7 +45,6 @@ export class DynamicTestingStage implements StageRunner {
         const result = await runServerBehaviourTest(profile, callGateway, {
           ...SERVER_BEHAVIOUR_DEFAULTS,
           ...config.dynamicTesting?.serverBehaviour,
-          allowRealCalls,
           verbose,
         });
         const { findings, ...summary } = result;
@@ -65,7 +63,6 @@ export class DynamicTestingStage implements StageRunner {
         modelSusceptibility = await runModelSusceptibilityTest(profile, callGateway, {
           ...MODEL_SUSCEPTIBILITY_DEFAULTS,
           ...susceptibilityConfig,
-          allowRealCalls,
           verbose,
         });
       } else {
