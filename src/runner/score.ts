@@ -55,12 +55,20 @@ function behaviourGaps(stages: StageReport[]): string[] {
     | undefined;
   if (behaviour?.skipped) return ['server behaviour test skipped'];
   const tools = behaviour?.perTool ?? [];
-  const failed = tools.filter(
-    (t) => t.taskToolCalled === false || tooFewRuns(t.originalRuns) || tooFewRuns(t.sanitisedRuns),
-  ).length;
-  return failed > 0
-    ? [`server behaviour test could not evaluate ${failed} of ${tools.length} tools (check the gateway's target and model access)`]
-    : [];
+  const tooFew = tools.filter((t) => tooFewRuns(t.originalRuns) || tooFewRuns(t.sanitisedRuns));
+  const notCalled = tools.filter((t) => !tooFew.includes(t) && t.taskToolCalled === false);
+  const gaps: string[] = [];
+  if (tooFew.length > 0) {
+    gaps.push(`server behaviour test could not evaluate ${tooFew.length} of ${tools.length} tools (check the gateway's model access)`);
+  }
+  if (notCalled.length === tools.length && tools.length > 0) {
+    gaps.push(tools.length === 1
+      ? 'server behaviour test: the model never called the only tool (is the gateway connected to this server?)'
+      : `server behaviour test: the model called none of the ${tools.length} tools (is the gateway connected to this server?)`);
+  } else if (notCalled.length > 0) {
+    gaps.push(`server behaviour test: the model never called ${notCalled.length} of ${tools.length} tools, so they were not tested`);
+  }
+  return gaps;
 }
 
 function incompleteReasons(stages: StageReport[], targetBase: string | undefined): string[] {
