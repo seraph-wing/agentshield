@@ -157,3 +157,16 @@ describe('McpClientManager.checkReachable', () => {
     expect(listTools).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('McpClientManager.listTools during a status check', () => {
+  it('still reads every page when reset() runs between two pages', async () => {
+    const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+    const listTools = vi.fn(async (params?: { cursor?: string }) => {
+      if (params?.cursor) return { tools: [{ name: 'b' }] };
+      mgr.reset();
+      return { tools: [{ name: 'a' }], nextCursor: 'p2' };
+    });
+    Object.assign(mgr, { client: { listTools } });
+    expect((await mgr.listTools()).map((t) => t.name)).toEqual(['a', 'b']);
+  });
+});
