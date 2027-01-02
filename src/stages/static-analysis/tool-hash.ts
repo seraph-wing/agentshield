@@ -44,7 +44,9 @@ export async function recordToolHashes(
   for (const server of servers) {
     for (const tool of server.tools) {
       const key = `${server.baseUrl}#${tool.name}`;
-      hashesByKey.set(key, [...(hashesByKey.get(key) ?? []), hashTool(tool)]);
+      const hashes = hashesByKey.get(key);
+      if (hashes) hashes.push(hashTool(tool));
+      else hashesByKey.set(key, [hashTool(tool)]);
     }
   }
   // Tools can share a name. One hash then covers all copies, so a change in any of them is found.
