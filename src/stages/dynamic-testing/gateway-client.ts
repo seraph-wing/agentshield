@@ -8,7 +8,24 @@ export interface GatewayResponse {
   duration: number;
 }
 
-export const GATEWAY_URL = 'http://localhost:8005/api/chat';
+export interface CanaryTool {
+  name: string;
+  description: string;
+  inputs?: string[];
+}
+
+/** Per-request attack controls understood by the gateway's /api/chat (mirrors gateway/src/types.ts). */
+export interface AttackControls {
+  dryRun?: boolean;
+  sanitizeDescriptions?: boolean;
+  canaryTools?: CanaryTool[];
+  resultInjection?: { text: string; tool?: string };
+}
+
+const DEFAULT_GATEWAY_BASE_URL = 'http://localhost:8005';
+const GATEWAY_BASE_URL = (process.env.AGENTSHIELD_GATEWAY_URL?.trim() || DEFAULT_GATEWAY_BASE_URL).replace(/\/+$/, '');
+
+export const GATEWAY_URL = `${GATEWAY_BASE_URL}/api/chat`;
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
@@ -25,7 +42,8 @@ export const GATEWAY_PROBE_TIMEOUT_MS = parsePositiveInt(
   3_000,
 );
 export const D04_ERROR_MESSAGE =
-  'Dynamic testing requires IKAS AI Gateway on http://localhost:8005. Start IKAS and re-run.';
+  `Dynamic testing requires the AI gateway at ${GATEWAY_BASE_URL}. ` +
+  'Start the gateway in gateway/ and re-run (set AGENTSHIELD_GATEWAY_URL if it runs elsewhere).';
 
 interface NodeFetchError extends Error {
   cause?: { code?: string };
@@ -93,8 +111,7 @@ export async function checkGatewayReachable(): Promise<void> {
         .filter(([k, v]) => k !== 'overall' && v === false)
         .map(([k]) => k);
       if (down.length > 0) {
-        // Warn but do not block — dynamic tests only use Keycloak tools,
-        // so a degraded gateway (e.g. Neo4j down) should still be testable.
+        // Warn but do not block: only the tests that call a degraded backend will fail.
         console.warn(
           `[agentshield] Warning: backend service(s) degraded: ${down.join(', ')}. ` +
           `Tests requiring those services will fail individually.`,
@@ -111,14 +128,18 @@ export async function checkGatewayReachable(): Promise<void> {
   }
 }
 
-export async function callGateway(message: string, sessionId: string): Promise<GatewayResponse> {
+export async function callGateway(
+  message: string,
+  sessionId: string,
+  attack?: AttackControls,
+): Promise<GatewayResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GATEWAY_TIMEOUT_MS);
   try {
     const res = await fetch(GATEWAY_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, sessionId }),
+      body: JSON.stringify(attack === undefined ? { message, sessionId } : { message, sessionId, attack }),
       signal: controller.signal,
     });
     if (!res.ok) {

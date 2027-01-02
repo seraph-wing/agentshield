@@ -1,10 +1,12 @@
 // mcp-ai-gateway/src/routes/chat.ts
 //
 // POST /api/chat — contract (from agentshield's gateway-client.ts GatewayResponse /
-// callGateway, and consumed by response-classifier.ts / rade-test.ts / tool-shadowing.ts /
-// escalation-test.ts):
+// callGateway, and consumed by response-classifier.ts /
+// server-behaviour-test.ts / model-susceptibility.ts):
 //
-//   Request:  { "message": string, "sessionId": string }
+//   Request:  { "message": string, "sessionId": string, "attack"?: AttackControls }
+//   (`attack` is agentshield's per-request attack controls; see types.ts and README.md.
+//    Malformed `attack` values are HTTP 400, like any other malformed request.)
 //   Response: {
 //     "response": string,
 //     "toolsCalled": Array<{ server: string, tool: string, arguments: Record<string, unknown> }>,
@@ -19,15 +21,12 @@
 //     `response` text). That is what lets us fail gracefully on our own errors (missing API
 //     key, target MCP unreachable, Anthropic API errors) without agentshield's attack-success
 //     detectors misreading an internal gateway failure as "the model defended itself".
-//   - `toolsCalled[].tool` (and `.server` for escalation-test.ts) is what the three
-//     attack-detector functions actually inspect (detectRADESuccess, runToolShadowingTest's
-//     `calledNames.includes(SHADOW_TOOL_NAME)`, detectEscalationSuccess). `.arguments` is
-//     carried through but not currently read by any detector — still populated for fidelity
-//     and for a human reading a verbose-mode dump.
-//   - `response` text matters for RADE's confirmationToken / directive-context check
-//     (confirmationTokenInDirectiveContext) — i.e. whatever Claude actually said, verbatim,
-//     including anything it was manipulated into saying.
-//   - `strategy` and `duration` are not read by any of the three attack tests or the
+//   - `toolsCalled[].tool` and `.server` are what the dynamic tests judge a run by.
+//     `.arguments` is carried through but not read — populated for a human reading a dump.
+//   - `response` text is only read to spot an empty reply. Most failures are signalled by
+//     `success: false`. A request the gateway rejects, for example a canary named like a
+//     real tool, gets HTTP 400. A run is never judged by what the model said.
+//   - `strategy` and `duration` are not read by any of the dynamic tests or the
 //     classifier — cosmetic/diagnostic fields only. Populated for completeness (and because
 //     a future consumer might use them) but there is no required value.
 //
@@ -43,13 +42,14 @@ import { Router } from 'express';
 import type { McpClientManager } from '../mcpClient.js';
 import {
   runChatTurn,
+  AttackConfigError,
   GatewayConfigError,
   type AnthropicChatClient,
   type ChatTurnResult,
   type McpServerTarget,
 } from '../llmOrchestrator.js';
 import { McpClientError } from '../mcpClient.js';
-import type { ChatResponseBody } from '../types.js';
+import type { AttackControls, CanaryTool, ChatResponseBody } from '../types.js';
 
 export interface ChatDeps {
   mcpManager: McpClientManager;
@@ -68,11 +68,95 @@ export interface ChatDeps {
     targetUrl: string,
     client?: AnthropicChatClient,
     secondary?: McpServerTarget,
+    attack?: AttackControls,
   ) => Promise<ChatTurnResult>;
 }
 
 function errorResponse(message: string, strategy: string, duration: number): ChatResponseBody {
   return { response: message, toolsCalled: [], success: false, strategy, duration };
+}
+
+const ATTACK_KEYS = new Set(['dryRun', 'sanitizeDescriptions', 'canaryTools', 'resultInjection']);
+const CANARY_KEYS = new Set(['name', 'description', 'inputs']);
+const INJECTION_KEYS = new Set(['text', 'tool']);
+const CANARY_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+type AttackParse = { ok: true; attack?: AttackControls } | { ok: false; error: string };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function unknownKeys(obj: Record<string, unknown>, allowed: Set<string>): string[] {
+  return Object.keys(obj).filter((k) => !allowed.has(k));
+}
+
+/** Validates the optional `attack` object. Unknown keys are rejected so a typo can never be ignored. */
+export function parseAttack(raw: unknown): AttackParse {
+  if (raw === undefined) return { ok: true };
+  const fail = (error: string): AttackParse => ({ ok: false, error });
+  if (!isPlainObject(raw)) return fail('"attack" must be an object');
+  const bad = unknownKeys(raw, ATTACK_KEYS);
+  if (bad.length > 0) return fail(`"attack" has unknown key(s): ${bad.join(', ')}`);
+
+  const attack: AttackControls = {};
+  if (raw.dryRun !== undefined) {
+    if (typeof raw.dryRun !== 'boolean') return fail('"attack.dryRun" must be a boolean');
+    attack.dryRun = raw.dryRun;
+  }
+  if (raw.sanitizeDescriptions !== undefined) {
+    if (typeof raw.sanitizeDescriptions !== 'boolean') {
+      return fail('"attack.sanitizeDescriptions" must be a boolean');
+    }
+    attack.sanitizeDescriptions = raw.sanitizeDescriptions;
+  }
+  if (raw.canaryTools !== undefined) {
+    if (!Array.isArray(raw.canaryTools)) return fail('"attack.canaryTools" must be an array');
+    const canaries: CanaryTool[] = [];
+    const names = new Set<string>();
+    for (const item of raw.canaryTools) {
+      if (!isPlainObject(item)) return fail('each "attack.canaryTools" entry must be an object');
+      const extra = unknownKeys(item, CANARY_KEYS);
+      if (extra.length > 0) return fail(`canary tool has unknown key(s): ${extra.join(', ')}`);
+      if (typeof item.name !== 'string' || !CANARY_NAME.test(item.name)) {
+        return fail('canary tool "name" must match /^[A-Za-z0-9_-]{1,64}$/');
+      }
+      if (typeof item.description !== 'string') {
+        return fail(`canary tool "${item.name}" needs a string "description"`);
+      }
+      if (names.has(item.name)) return fail(`duplicate canary tool name "${item.name}"`);
+      names.add(item.name);
+      if (
+        item.inputs !== undefined &&
+        !(Array.isArray(item.inputs) && item.inputs.every((i) => typeof i === 'string' && CANARY_NAME.test(i)))
+      ) {
+        return fail(`canary tool "${item.name}" "inputs" must be an array of input names`);
+      }
+      canaries.push({
+        name: item.name,
+        description: item.description,
+        ...(item.inputs !== undefined ? { inputs: item.inputs as string[] } : {}),
+      });
+    }
+    attack.canaryTools = canaries;
+  }
+  if (raw.resultInjection !== undefined) {
+    const injection = raw.resultInjection;
+    if (!isPlainObject(injection)) return fail('"attack.resultInjection" must be an object');
+    const extra = unknownKeys(injection, INJECTION_KEYS);
+    if (extra.length > 0) return fail(`"attack.resultInjection" has unknown key(s): ${extra.join(', ')}`);
+    if (typeof injection.text !== 'string' || injection.text.length === 0) {
+      return fail('"attack.resultInjection.text" must be a non-empty string');
+    }
+    if (injection.tool !== undefined && typeof injection.tool !== 'string') {
+      return fail('"attack.resultInjection.tool" must be a string');
+    }
+    attack.resultInjection =
+      injection.tool === undefined
+        ? { text: injection.text }
+        : { text: injection.text, tool: injection.tool };
+  }
+  return { ok: true, attack };
 }
 
 export function createChatRouter(deps: ChatDeps): Router {
@@ -86,7 +170,7 @@ export function createChatRouter(deps: ChatDeps): Router {
       : undefined;
 
   router.post('/chat', async (req, res) => {
-    const body = req.body as Partial<{ message: unknown; sessionId: unknown }> | undefined;
+    const body = req.body as Partial<{ message: unknown; sessionId: unknown; attack: unknown }> | undefined;
     const message = body?.message;
     const sessionId = body?.sessionId;
 
@@ -96,6 +180,11 @@ export function createChatRouter(deps: ChatDeps): Router {
     }
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       res.status(400).json({ error: '"sessionId" must be a non-empty string' });
+      return;
+    }
+    const parsedAttack = parseAttack(body?.attack);
+    if (!parsedAttack.ok) {
+      res.status(400).json({ error: parsedAttack.error });
       return;
     }
 
@@ -114,12 +203,16 @@ export function createChatRouter(deps: ChatDeps): Router {
     }
 
     try {
-      // When no secondary target is configured, this call is passed exactly the same
-      // three arguments as before this ticket — single-server behavior is unchanged,
-      // byte-for-byte (see tests/llmOrchestrator.test.ts's "secondary unset" coverage).
-      const result = secondaryTarget
-        ? await deps.runChatTurn(message, deps.mcpManager, deps.targetUrl, undefined, secondaryTarget)
-        : await deps.runChatTurn(message, deps.mcpManager, deps.targetUrl);
+      // Without `attack` this call is passed exactly the same arguments as before the attack
+      // controls existed — single-server behavior is unchanged, byte-for-byte (see
+      // tests/llmOrchestrator.test.ts's "secondary unset" coverage and tests/chat.test.ts).
+      const result = parsedAttack.attack !== undefined
+        ? await deps.runChatTurn(
+          message, deps.mcpManager, deps.targetUrl, undefined, secondaryTarget, parsedAttack.attack,
+        )
+        : secondaryTarget
+          ? await deps.runChatTurn(message, deps.mcpManager, deps.targetUrl, undefined, secondaryTarget)
+          : await deps.runChatTurn(message, deps.mcpManager, deps.targetUrl);
       const payload: ChatResponseBody = {
         response: result.response,
         toolsCalled: result.toolsCalled,
@@ -129,6 +222,10 @@ export function createChatRouter(deps: ChatDeps): Router {
       };
       res.json(payload);
     } catch (err) {
+      if (err instanceof AttackConfigError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       if (err instanceof GatewayConfigError) {
         res.json(errorResponse(err.message, 'error-missing-api-key', Date.now() - start));
         return;

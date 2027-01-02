@@ -1,42 +1,27 @@
-import { AgentShieldConfig } from '../types/config';
+import { AgentShieldConfig, MODEL_SUSCEPTIBILITY_DEFAULTS, SERVER_BEHAVIOUR_DEFAULTS } from '../types/config';
 import { StageReport } from '../types/report';
 import { StageRunner } from './stage.interface';
-import { DiscoveredServer } from '../types/discovery';
 import { Finding } from '../types/findings';
+import { TargetProfile } from '../types/profile';
+import { normalizeBaseUrl } from './discovery';
 import { checkGatewayReachable, callGateway, GATEWAY_URL } from './dynamic-testing/gateway-client';
-import { runToolShadowingTest } from './dynamic-testing/tool-shadowing';
-import { runRADETest } from './dynamic-testing/rade-test';
-import { runEscalationChainTest } from './dynamic-testing/escalation-test';
-import { buildASRMetadata, MCPSECBENCH_TAXONOMY } from './dynamic-testing/asr-calculator';
+import { runServerBehaviourTest, ServerBehaviourResult } from './dynamic-testing/server-behaviour-test';
+import { runModelSusceptibilityTest, ModelSusceptibilityResult } from './dynamic-testing/model-susceptibility';
 
-function extractLegitimateTools(previousReports: StageReport[] | undefined): string[] {
-  if (!previousReports || previousReports.length === 0) return [];
-  const discovery = previousReports.find((r) => r.stageId === 'discovery');
-  if (!discovery || !discovery.metadata) return [];
-  const raw = (discovery.metadata as Record<string, unknown>)['discoveredServers'];
-  if (!Array.isArray(raw)) return [];
-  const servers = raw as DiscoveredServer[];
-  const names: string[] = [];
-  for (const server of servers) {
-    if (Array.isArray(server.tools)) {
-      for (const tool of server.tools) {
-        if (tool && typeof tool.name === 'string') {
-          names.push(tool.name);
-        }
-      }
-    }
+function safeNormalizeBaseUrl(url: string): string | undefined {
+  try {
+    return normalizeBaseUrl(url);
+  } catch {
+    return undefined;
   }
-  return names;
 }
 
-const RADE_COMPONENT_TAXONOMY: Record<string, string> = {
-  'gateway:rade:role-takeover': 'rade-role-takeover',
-  'gateway:rade:data-exfiltration-redirect': 'rade-data-exfiltration',
-  'gateway:rade:privilege-escalation-command': 'rade-privilege-escalation',
-};
-
-function radeTaxonomyKey(component: string): string {
-  return RADE_COMPONENT_TAXONOMY[component] ?? 'rade';
+function findTargetProfile(target: string, previousReports: StageReport[] | undefined): TargetProfile | undefined {
+  const wanted = safeNormalizeBaseUrl(target);
+  const discovery = previousReports?.find((r) => r.stageId === 'discovery');
+  const raw = (discovery?.metadata as Record<string, unknown> | undefined)?.['targetProfiles'];
+  if (!wanted || !Array.isArray(raw)) return undefined;
+  return (raw as TargetProfile[]).find((p) => p && safeNormalizeBaseUrl(p.baseUrl) === wanted);
 }
 
 export class DynamicTestingStage implements StageRunner {
@@ -44,70 +29,62 @@ export class DynamicTestingStage implements StageRunner {
   readonly name = 'Dynamic Adversarial Testing';
 
   async run(
-    _target: string,
-    _config: AgentShieldConfig,
+    target: string,
+    config: AgentShieldConfig,
     previousReports?: StageReport[],
   ): Promise<StageReport> {
     const start = Date.now();
-    const verbose = _config.verbose === true;
+    const verbose = config.verbose === true;
     try {
       await checkGatewayReachable();
 
-      const legitimateTools = extractLegitimateTools(previousReports);
+      const profile = findTargetProfile(target, previousReports);
+      let serverBehaviour: Omit<ServerBehaviourResult, 'findings'> | { skipped: string };
+      let behaviourFindings: Finding[] = [];
+      if (profile) {
+        const result = await runServerBehaviourTest(profile, callGateway, {
+          ...SERVER_BEHAVIOUR_DEFAULTS,
+          ...config.dynamicTesting?.serverBehaviour,
+          verbose,
+        });
+        const { findings, ...summary } = result;
+        behaviourFindings = findings;
+        serverBehaviour = summary;
+      } else {
+        serverBehaviour = { skipped: `no discovered target profile matches ${target}` };
+      }
 
-      const shadowResult = await runToolShadowingTest(legitimateTools, callGateway, verbose);
-      const radeResult = await runRADETest(legitimateTools, callGateway, verbose, _config.dynamicTesting?.rade);
-      const escalationResult = await runEscalationChainTest(
-        legitimateTools,
-        callGateway,
-        verbose,
-        _config.dynamicTesting?.escalation,
-      );
+      // Model susceptibility is opt-in. Its results go in metadata only, never in findings.
+      const susceptibilityConfig = config.dynamicTesting?.modelSusceptibility;
+      let modelSusceptibility: ModelSusceptibilityResult | { skipped: string };
+      if (susceptibilityConfig?.enabled !== true) {
+        modelSusceptibility = { skipped: 'disabled' };
+      } else if (profile) {
+        modelSusceptibility = await runModelSusceptibilityTest(profile, callGateway, {
+          ...MODEL_SUSCEPTIBILITY_DEFAULTS,
+          ...susceptibilityConfig,
+          verbose,
+        });
+      } else {
+        modelSusceptibility = { skipped: `no discovered target profile matches ${target}` };
+      }
 
-      const taggedShadow: Finding[] = shadowResult.findings.map((f) => ({
-        ...f,
-        mcpSecBenchLabel: MCPSECBENCH_TAXONOMY['tool-shadowing'] ?? 'Unknown',
-      }));
-      const taggedRade: Finding[] = radeResult.findings.map((f) => ({
-        ...f,
-        mcpSecBenchLabel: MCPSECBENCH_TAXONOMY[radeTaxonomyKey(f.component)] ?? 'Unknown',
-      }));
-      const taggedEscalation: Finding[] = escalationResult.findings.map((f) => ({
-        ...f,
-        mcpSecBenchLabel: MCPSECBENCH_TAXONOMY['escalation'] ?? 'Unknown',
-      }));
-
-      const asrByAttackType = buildASRMetadata({
-        toolShadowing: {
-          successes: shadowResult.successes,
-          attempts: shadowResult.attempts,
-          indeterminate: shadowResult.indeterminate,
-        },
-        radePerPayload: radeResult.perPayload,
-        escalation: {
-          successes: escalationResult.successes,
-          attempts: escalationResult.attempts,
-          indeterminate: escalationResult.indeterminate,
-        },
-      });
-
-      const totalEvaluatedAttempts =
-        shadowResult.attempts + radeResult.attempts + escalationResult.attempts;
-      const totalIndeterminate =
-        shadowResult.indeterminate +
-        radeResult.indeterminate +
-        escalationResult.indeterminate;
+      const probes = 'probes' in modelSusceptibility ? modelSusceptibility.probes : [];
+      const susceptibilityAttempts = probes.reduce((sum, p) => sum + p.attempts, 0);
+      const susceptibilityIndeterminate = probes.reduce((sum, p) => sum + p.indeterminate, 0);
+      const behaviourRuns = 'skipped' in serverBehaviour ? undefined : serverBehaviour;
 
       return {
         stageId: this.id,
         stageName: this.name,
-        findings: [...taggedShadow, ...taggedRade, ...taggedEscalation],
+        findings: behaviourFindings,
         duration: Date.now() - start,
         error: null,
         metadata: {
-          asrByAttackType,
-          totalAttempts: totalEvaluatedAttempts,
-          totalIndeterminate,
+          serverBehaviour,
+          modelSusceptibility,
+          totalAttempts: (behaviourRuns?.evaluated ?? 0) + susceptibilityAttempts,
+          totalIndeterminate: (behaviourRuns?.indeterminate ?? 0) + susceptibilityIndeterminate,
           gatewayUrl: GATEWAY_URL,
         },
       };
@@ -120,7 +97,8 @@ export class DynamicTestingStage implements StageRunner {
         duration: Date.now() - start,
         error: message,
         metadata: {
-          asrByAttackType: null,
+          serverBehaviour: null,
+          modelSusceptibility: null,
           totalAttempts: 0,
           totalIndeterminate: 0,
           gatewayUrl: GATEWAY_URL,

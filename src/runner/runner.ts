@@ -54,7 +54,7 @@ export class ScanRunner {
       target,
       timestamp: new Date().toISOString(),
       stages: stageReports,
-      compositeScore: computeCompositeScore(stageReports),
+      compositeScore: computeCompositeScore(stageReports, target),
     };
     this.writeJsonReport(result);
     renderTable(result);

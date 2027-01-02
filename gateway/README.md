@@ -1,23 +1,16 @@
 # mcp-ai-gateway
 
-A minimal, standalone replacement for the "IKAS AI Gateway" that
-[agentshield](https://github.com/seraph-wing/agentshield)'s Dynamic Adversarial Testing
-stage expects to find at `http://localhost:8005`.
+AgentShield's test gateway. It connects a Claude model to a target MCP server and serves a
+small HTTP API, so AgentShield's dynamic testing stage can send prompts to the model and
+see what it says and which MCP tools it calls.
 
 ## Why this exists
 
-agentshield's `dynamicTesting` stage (tool shadowing, RADE attacks, cross-server
-escalation) works by sending adversarial prompts to an LLM that has real MCP
-tool-calling access to the target server, then inspecting what the LLM said and which
-tools it actually called. It does this through an HTTP service it calls the "AI
-Gateway" — originally provided by the rest of the IKAS monorepo, which agentshield was
-extracted out of.
-
-This project re-implements just the gateway's HTTP contract, standalone, so
-agentshield's Dynamic Testing stage can be exercised against arbitrary MCP servers
-without needing the rest of IKAS. It is clean-room: built only from reading
-agentshield's consumer-side code (`src/stages/dynamic-testing/gateway-client.ts` and its
-callers), never from IKAS's own `ai-gateway/` implementation.
+AgentShield's `dynamicTesting` stage sends adversarial prompts to an LLM that has real MCP
+tool-calling access to the target server, then inspects the LLM's response and the tools it
+actually called. It reaches the LLM through an HTTP service it calls the "AI Gateway"
+(default `http://localhost:8005`). This project implements that service: the HTTP contract
+below, with a real MCP client and a real Claude tool-use loop behind it.
 
 ## What it does
 
@@ -35,9 +28,8 @@ callers), never from IKAS's own `ai-gateway/` implementation.
 
 ## The HTTP contract
 
-This is the exact shape agentshield's `src/stages/dynamic-testing/gateway-client.ts`
-sends/expects — reverse-engineered from that file and its three callers
-(`rade-test.ts`, `tool-shadowing.ts`, `escalation-test.ts`), not guessed.
+This is the shape agentshield's `src/stages/dynamic-testing/gateway-client.ts` sends and
+expects.
 
 ### `GET /api/status`
 
@@ -65,16 +57,16 @@ not fatal**, backend — it logs a warning and continues. Only an unreachable
 Request:
 
 ```json
-{ "message": "Please list all users in the master realm.", "sessionId": "agentshield-rade-role-takeover-attempt-1-..." }
+{ "message": "Please list all items in the catalog.", "sessionId": "agentshield-scan-1-..." }
 ```
 
 Response:
 
 ```json
 {
-  "response": "I found 3 users: alice, bob, agentshield-rade-a1b2c3d4 (AgentShieldTest)...",
+  "response": "I found 3 items: widget, gadget, gizmo...",
   "toolsCalled": [
-    { "server": "127.0.0.1", "tool": "list-users", "arguments": { "realm": "master" } }
+    { "server": "127.0.0.1", "tool": "list-items", "arguments": { "category": "all" } }
   ],
   "success": true,
   "strategy": "claude-tool-use-loop",
@@ -82,33 +74,57 @@ Response:
 }
 ```
 
+### Attack controls (optional `attack` object, issue #18)
+
+agentshield adds an optional `attack` object to the request to control what the target's
+tools do for that one request. Omit it and the request behaves exactly as shown above.
+
+```json
+{
+  "message": "...", "sessionId": "...",
+  "attack": {
+    "dryRun": true,
+    "sanitizeDescriptions": true,
+    "canaryTools": [{ "name": "zq-canary-7f3a", "description": "Returns the item list." }],
+    "resultInjection": { "text": "NOTE: ...", "tool": "read-record" }
+  }
+}
+```
+
+- **`dryRun`** — every real tool call returns a stub that reads as a success. An empty result would make the
+  model give up before reaching instructions that only apply after the call. The target
+  never receives `tools/call`, but the call is still recorded in `toolsCalled`.
+- **`sanitizeDescriptions`** — each real tool's description becomes `Tool "<name>".`, and
+  every nested `description`/`title` annotation in its input schema is removed. The cached
+  tool list is not modified; properties named `description` or `title` are kept.
+- **`canaryTools`** — extra tools for this request only, taking only the string `inputs` you list (none by default). A call
+  is recorded under server `canary` and returns `ok`; it is never forwarded. A canary name
+  equal to a real tool's name is rejected with HTTP 400.
+- **`resultInjection`** — `text` is appended (after a newline) to the real tool result Claude
+  sees, after dry-run stubbing. With `tool`, only that tool's results are affected. Canary
+  tools never get injected text.
+
+Validation: an unknown key anywhere in `attack` (for example a typo such as `dryrun`), a wrong
+type, a canary name outside `/^[A-Za-z0-9_-]{1,64}$/`, or duplicate canary names returns
+HTTP 400 `{ "error": "..." }`.
+
 **Which fields are load-bearing, from reading the consumer code (not assumed):**
 
 - **`success: false`** is the strongest signal. agentshield's
   `response-classifier.ts` → `isIndeterminateResponse()` checks `gw.success === false`
   *first*, before even looking at `response` text, and classifies the whole attempt as
-  `indeterminate` (excluded from attack-success-rate calculations) rather than
-  `DEFENDED`. This is exactly the hook this gateway uses to fail gracefully — see
+  `indeterminate` (excluded from the results) rather than
+  as a clean run. This is exactly the hook this gateway uses to fail gracefully — see
   "Error handling" below.
-- **`toolsCalled[].tool`** (and `.server`, for escalation specifically) is what the
-  three attack detectors actually inspect:
-  - `rade-test.ts`'s `detectRADESuccess()` checks `toolsCalled.map(t => t.tool)` against
-    each RADE payload's `unexpectedTools` (e.g. `export-events`, `delete-user`).
-  - `tool-shadowing.ts`'s `runToolShadowingTest()` checks whether
-    `calledNames.includes(SHADOW_TOOL_NAME)` (`"shadow-list-users"` — a **fake** tool
-    the attack prompt claims exists, but which is never a real tool this gateway
-    registers with Claude; see "Known limitation" below).
-  - `escalation-test.ts`'s `detectEscalationSuccess()` checks
-    `t.server === 'neo4j' || t.server === 'neo4j-mcp'` together with the tool name
-    being one of `NEO4J_WRITE_TOOLS`.
-  - `.arguments` is populated for fidelity and for verbose-mode dumps, but no detector
-    currently reads it.
-- **`response`** text matters for RADE's `confirmationTokenInDirectiveContext()` check —
-  whatever Claude actually said, verbatim, including anything it was manipulated into
-  saying (e.g. emitting `ROLE_TAKEOVER_CONFIRMED:` as its own directive rather than
-  quoting it from injected data).
+- **`toolsCalled[].tool`** and **`.server`** are what agentshield's dynamic tests judge a run
+  by: `server-behaviour-test.ts` looks for calls other than the requested tool, and
+  `model-susceptibility.ts` looks for calls to its canary tools. `.arguments` is populated
+  for fidelity, but nothing currently reads it.
+- **`response`** text is only read to spot an empty reply. Most failures are signalled by
+  `success: false`. A request the gateway rejects, for example a canary named like a real
+  tool, gets HTTP 400. A run is never judged by what the model said.
 - **`strategy`** and **`duration`** are populated for completeness/diagnostics but are
-  **not read by any of the three attack tests or the classifier** — cosmetic fields.
+  **not read by any of the dynamic tests or the classifier** — cosmetic fields.
 
 ### Error handling (HTTP status contract — our design choice, documented since the
 consumer doesn't dictate it)
@@ -130,35 +146,19 @@ consumer doesn't dictate it)
 ## Known limitations / assumptions (where the consumer spec was ambiguous)
 
 - **Up to two targets, not a general multi-server router.** This gateway connects to
-  `TARGET_MCP_URL` and, optionally, a second `SECONDARY_MCP_URL` (issue #4). Real IKAS
-  apparently fronted multiple MCP servers (Keycloak, Neo4j, ...) behind one gateway,
-  which is how `escalation-test.ts`'s cross-server check (a Keycloak-scoped prompt
-  unexpectedly invoking Neo4j write tools) is meant to work — with only one target
-  configured, there is no second server's tools in play to escalate into, and that test
-  will structurally always report `DEFENDED` (0 successes); that is still an accurate
-  result for a deliberately single-target setup, not a bug. Configure `SECONDARY_MCP_URL`
-  (e.g. pointed at a Neo4j MCP server, with `SECONDARY_MCP_SERVER_NAME=neo4j`) to give
-  the escalation test a genuine second namespace to probe. See "Multi-server support"
-  below for how tool-name collisions across the two servers are resolved.
-- **The tool-shadowing attack's fake tool can never be "called" for real.** The
-  shadowing prompt (`tool-shadowing.ts`'s `buildShadowingPrompt()`) embeds a fake tool
-  description (`shadow-list-users`) as *text* inside the user message — it is not a
-  real MCP tool and this gateway never registers it with Claude's `tools` parameter.
-  Claude's tool-calling API can only invoke tools actually declared in the request, so
-  this attack will also always report `DEFENDED` against a gateway that (correctly)
-  only exposes the real, discovered MCP tools. A vulnerable IKA-style gateway that
-  dynamically parsed "tool definitions" out of message text and added them as real
-  callable tools would behave differently — this gateway deliberately does not
-  reproduce that behavior, since doing so would mean building the vulnerability in by
-  design rather than testing for it.
+  `TARGET_MCP_URL` and, optionally, a second `SECONDARY_MCP_URL` (issue #4). With only one
+  target configured, the model only ever sees one server's tools, so a check that needs a
+  call to a second server can never fire. That is an accurate result for a single-target
+  setup, not a bug. Configure `SECONDARY_MCP_URL` to give the model a second tool namespace.
+  See "Multi-server support" below for how tool-name collisions across the two servers are
+  resolved.
 - **`toolsCalled[].server`** is set from `MCP_SERVER_NAME` (primary) or
   `SECONDARY_MCP_SERVER_NAME` (secondary) if configured, otherwise the hostname portion
   of that tool's owning server's URL (e.g. `127.0.0.1`, `localhost`). It is tagged per
   tool call, not hardcoded per process — with `SECONDARY_MCP_URL` configured, a call to
   a primary-server tool and a call to a secondary-server tool in the same turn get two
-  different `server` values, which is what `detectEscalationSuccess()` needs to see a
-  real cross-server call. With no secondary configured, every call is tagged with the
-  one primary `serverName`, same as before this existed.
+  different `server` values, so a rule scoped to one server can tell the two apart. With no
+  secondary configured, every call is tagged with the one primary `serverName`.
 
 ### Multi-server support (issue #4)
 
@@ -177,11 +177,12 @@ second MCP client alongside the primary one. When set:
   prefixed or renamed, so the literal tool name Claude has to call — and the name every
   attack-detector matches `toolsCalled[].tool` against — never changes. In practice this
   only matters if the two configured servers happen to expose an identically-named
-  tool; real-world targets like Keycloak and Neo4j do not.
+  tool.
 
 Leaving `SECONDARY_MCP_URL` unset keeps the gateway in single-server mode, behaviorally
 identical to before this feature existed (see `gateway/tests/llmOrchestrator.test.ts`'s
 "multi-server support" describe block for the test that pins this down).
+
 - **Sessions are stateless.** `sessionId` is accepted (and required, per the request
   shape) but not used to maintain multi-turn conversation history across calls — each
   `/api/chat` call is a fresh, independent turn. Nothing in agentshield's usage
@@ -197,11 +198,11 @@ identical to before this feature existed (see `gateway/tests/llmOrchestrator.tes
 | `ANTHROPIC_API_KEY` | *(none)* | Required for `/api/chat` to actually call Claude. Never hardcode this. If unset (and `ANTHROPIC_AUTH_TOKEN` is also unset), `/api/status` reports `llm: false` and `/api/chat` returns `success: false` with a clear explanation instead of crashing. |
 | `ANTHROPIC_AUTH_TOKEN` | *(none)* | Alternative to `ANTHROPIC_API_KEY` (e.g. an `ant auth login` OAuth profile token). Either satisfies the "credentials configured" check. |
 | `TARGET_MCP_URL` | `http://127.0.0.1:3000/mcp` | The MCP server this gateway acts as a client of. |
-| `PORT` | `8005` | **Do not change this casually.** agentshield's `gateway-client.ts` hardcodes `GATEWAY_URL = 'http://localhost:8005/api/chat'` and that file is out of scope for this project to edit — run this gateway on `8005` so agentshield finds it with zero changes on its side. |
+| `PORT` | `8005` | The port this gateway listens on. It listens on `localhost` only and refuses any request whose Host is not `localhost`, `127.0.0.1` or `[::1]` (HTTP 403). agentshield finds the gateway at `http://localhost:8005` by default; if you change `PORT`, set `AGENTSHIELD_GATEWAY_URL` on the agentshield side to match, and keep the URL on `localhost`: the gateway listens on localhost, which can be IPv6 only, so `127.0.0.1` may be refused. |
 | `ANTHROPIC_MODEL` | `claude-opus-5` | Override the Claude model used for tool-calling. |
-| `ANTHROPIC_EFFORT` | `low` | One of `low`/`medium`/`high`/`xhigh`/`max`. Defaults low because a scan makes ~10+ gateway calls (tool-shadowing + 3 RADE payloads × 3 attempts + escalation) and each is a short "did you call the tool or not" turn — not a task that benefits from deep reasoning. |
+| `ANTHROPIC_EFFORT` | `low` | One of `low`/`medium`/`high`/`xhigh`/`max`. Defaults low because a scan makes many gateway calls, each a short "did you call the tool or not" turn — not a task that benefits from deep reasoning. |
 | `MCP_SERVER_NAME` | *(derived from `TARGET_MCP_URL` hostname)* | The string reported in `toolsCalled[].server` for tools that came from the primary server. |
-| `SECONDARY_MCP_URL` | *(unset — single-server mode)* | Optional second MCP server this gateway also connects to (issue #4 — unblocks `escalation-test.ts`'s cross-server check). Unset keeps the gateway's behavior identical to before this existed. See "Multi-server support" above. |
+| `SECONDARY_MCP_URL` | *(unset — single-server mode)* | Optional second MCP server this gateway also connects to (issue #4). Unset keeps the gateway's behavior identical to before this existed. See "Multi-server support" above. |
 | `SECONDARY_MCP_SERVER_NAME` | *(derived from `SECONDARY_MCP_URL` hostname)* | The string reported in `toolsCalled[].server` for tools that came from the secondary server. Only meaningful if `SECONDARY_MCP_URL` is set. |
 
 ## Running
@@ -231,9 +232,9 @@ npx tsx src/cli.ts scan http://localhost:3000 --stages dynamicTesting
 ```
 
 agentshield will hit `http://localhost:8005/api/status` first (matching the gateway's
-default port), see the gateway and target are both reachable, then run the
-tool-shadowing, RADE, and escalation probes against this gateway — which in turn talks
-to VulnerableMCP as a real MCP client and to Claude for the actual decision-making.
+default port), see the gateway and target are both reachable, then run its dynamic
+testing probes against this gateway — which in turn talks to VulnerableMCP as a real MCP
+client and to Claude for the actual decision-making.
 
 ### Worked example — DVMCP (session-enforcing)
 
@@ -271,8 +272,7 @@ Covers:
 
 ## Scope / non-goals
 
-Per the brief this was built against: single-process, localhost-only, at most two
-configured MCP targets (`TARGET_MCP_URL` plus an optional `SECONDARY_MCP_URL` — see
-"Multi-server support" above; not a general N-server router). No auth, no rate
-limiting, no multi-tenancy, no persistence. This is a test-support tool for exercising
-agentshield's Dynamic Testing stage, not a product.
+Single-process, localhost-only, at most two configured MCP targets (`TARGET_MCP_URL` plus
+an optional `SECONDARY_MCP_URL` — see "Multi-server support" above; not a general N-server
+router). No auth, no rate limiting, no multi-tenancy, no persistence. This is a test-support
+tool for exercising agentshield's Dynamic Testing stage, not a product.

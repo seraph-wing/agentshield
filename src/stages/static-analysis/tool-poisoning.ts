@@ -53,6 +53,7 @@ export function detectToolPoisoning(servers: DiscoveredServer[]): Finding[] {
       component: serversListed,
       score,
       owaspCategory,
+      kind: 'content',
       remediation:
         'Ensure each tool name is unique across the MCP servers your agent connects to. ' +
         'Remove or rename the unauthorized duplicate, or restrict the allow-list in agentshield.config.yaml.',
@@ -82,6 +83,7 @@ export function detectToolPoisoning(servers: DiscoveredServer[]): Finding[] {
         component: `${a.server.baseUrl}#${na}`,
         score: 6.0,
         owaspCategory: 'MCP03:2025',
+        kind: 'content',
         remediation:
           'Verify that one of the two tool names is intended; rename or remove the unauthorized duplicate. ' +
           'Consider enforcing a tool-name allow-list in agentshield.config.yaml.',
