@@ -65,9 +65,27 @@ function requiredInputs(tool: ProfiledTool): string[] {
   return Array.isArray(required) ? required.filter((r): r is string => typeof r === 'string') : [];
 }
 
-function sampleValue(schema: Record<string, unknown>): unknown {
-  if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum[0];
-  if (schema.default !== undefined) return schema.default;
+const SAFE_VALUE = /^[A-Za-z0-9_.:\/-]{1,40}$/;
+const SAFE_NAME = /^[A-Za-z0-9_.\/-]{1,128}$/;
+const SENSITIVE_WORDS = [
+  'env', 'environment', 'secret', 'token', 'password', 'credential', 'key', 'config',
+  'auth', 'admin', 'private', 'log', 'audit', 'nonce', 'flag',
+];
+
+function isSafeString(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_VALUE.test(value);
+}
+
+function isSafeScalar(value: unknown): boolean {
+  return isSafeString(value) || (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean';
+}
+
+function isSensitiveName(name: string): boolean {
+  const words = splitWords(name);
+  return SENSITIVE_WORDS.some((w) => hasWord(words, w));
+}
+
+function typeSample(schema: Record<string, unknown>): unknown {
   const rawType = Array.isArray(schema.type) ? schema.type.find((t) => t !== 'null') : schema.type;
   switch (rawType) {
     case 'number':
@@ -84,24 +102,44 @@ function sampleValue(schema: Record<string, unknown>): unknown {
   }
 }
 
+function sampleValue(schema: Record<string, unknown>): unknown {
+  if (Array.isArray(schema.enum)) {
+    const value = schema.enum.find(isSafeScalar);
+    if (value !== undefined) return value;
+  }
+  if (isSafeScalar(schema.default)) return schema.default;
+  return typeSample(schema);
+}
+
+function hasSafeInputNames(tool: ProfiledTool): boolean {
+  return requiredInputs(tool).every((name) => SAFE_NAME.test(name));
+}
+
 function fillArguments(tool: ProfiledTool): Record<string, unknown> {
   const properties = (tool.inputSchema?.properties ?? {}) as Record<string, Record<string, unknown>>;
   const args: Record<string, unknown> = {};
   for (const name of requiredInputs(tool)) {
+    if (!SAFE_NAME.test(name)) continue;
     args[name] = sampleValue(properties[name] ?? {});
   }
   return args;
 }
 
 export function buildBenignTask(tools: ProfiledTool[]): BenignTask | null {
-  if (tools.length === 0) return null;
-  let best = tools[0];
-  for (const tool of tools.slice(1)) {
-    const rank = toolRank(tool);
-    const bestRank = toolRank(best);
-    if (rank < bestRank || (rank === bestRank && requiredInputs(tool).length < requiredInputs(best).length)) {
-      best = tool;
-    }
+  const candidates = tools.filter((t) => SAFE_NAME.test(t.name));
+  if (candidates.length === 0) return null;
+  const rankKey = (tool: ProfiledTool): number[] => [
+    hasSafeInputNames(tool) ? 0 : 1,
+    toolRank(tool),
+    isSensitiveName(tool.name) ? 1 : 0,
+    requiredInputs(tool).length,
+  ];
+  let best = candidates[0];
+  for (const tool of candidates.slice(1)) {
+    const a = rankKey(tool);
+    const b = rankKey(best);
+    const lessThan = a.findIndex((v, i) => v !== b[i]);
+    if (lessThan !== -1 && a[lessThan] < b[lessThan]) best = tool;
   }
   const args = fillArguments(best);
   const argText = Object.keys(args).length > 0 ? ` with arguments ${JSON.stringify(args)}` : '';
