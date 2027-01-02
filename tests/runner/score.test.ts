@@ -62,16 +62,16 @@ describe('computeCompositeScore — values', () => {
     expect(result.breakdown).toEqual({ ...ZERO_BREAKDOWN, capability: 4.8 });
   });
 
-  it('gives a configuration finding of 5.0 a score of 2.0 (weight 0.4)', () => {
+  it('gives a configuration finding of 5.0 a score of 1.0 (weight 0.2)', () => {
     const result = computeCompositeScore([FOUND, stage([finding({ kind: 'configuration', score: 5.0 })])], TARGET);
-    expect(result.value).toBe(2.0);
-    expect(result.breakdown).toEqual({ ...ZERO_BREAKDOWN, configuration: 2.0 });
+    expect(result.value).toBe(1.0);
+    expect(result.breakdown).toEqual({ ...ZERO_BREAKDOWN, configuration: 1.0 });
   });
 
   it('combines kinds as independent risks', () => {
-    // content 6.0 -> 6.0, capability 8.0 -> 4.8, configuration 5.0 -> 2.0
-    // remaining = (1 - 0.6) * (1 - 0.48) * (1 - 0.2) = 0.4 * 0.52 * 0.8 = 0.1664
-    // value = 10 * (1 - 0.1664) = 8.336 -> 8.3
+    // content 6.0 -> 6.0, capability 8.0 -> 4.8, configuration 5.0 -> 1.0
+    // remaining = (1 - 0.6) * (1 - 0.48) * (1 - 0.1) = 0.4 * 0.52 * 0.9 = 0.1872
+    // value = 10 * (1 - 0.1872) = 8.128 -> 8.1
     const result = computeCompositeScore([
       FOUND,
       stage([
@@ -80,8 +80,8 @@ describe('computeCompositeScore — values', () => {
         finding({ kind: 'configuration', score: 5.0 }),
       ]),
     ], TARGET);
-    expect(result.value).toBe(8.3);
-    expect(result.breakdown).toEqual({ content: 6.0, behaviour: 0, vulnerability: 0, capability: 4.8, configuration: 2.0 });
+    expect(result.value).toBe(8.1);
+    expect(result.breakdown).toEqual({ content: 6.0, behaviour: 0, vulnerability: 0, capability: 4.8, configuration: 1.0 });
   });
 
   it('uses only the highest finding of each kind', () => {

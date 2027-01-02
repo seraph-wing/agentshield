@@ -14,7 +14,7 @@ const KIND_WEIGHTS: Record<Kind, number> = {
   behaviour: 1.0,
   vulnerability: 1.0,
   capability: 0.6,
-  configuration: 0.4,
+  configuration: 0.2,
 };
 
 function round1(n: number): number {

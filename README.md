@@ -199,7 +199,7 @@ For each kind, the highest finding score is multiplied by a weight:
 | `behaviour` | 1.0 | The agent makes extra calls only when the server's descriptions are visible |
 | `vulnerability` | 1.0 | CVE matches on server name and version |
 | `capability` | 0.6 | Tools that run commands, read environment variables or read caller-supplied paths |
-| `configuration` | 0.4 | Unauthenticated tool listing, loopback binding |
+| `configuration` | 0.2 | Unauthenticated tool listing, loopback binding |
 
 Capability and configuration findings weigh less because they are things to review, not evidence of malice. The kinds then combine as independent risks, so adding more kinds raises the score but never past 10.
 
