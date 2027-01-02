@@ -272,6 +272,14 @@ describe('computeCompositeScore — incomplete', () => {
     ]);
   });
 
+  it('counts all tools, tested and skipped, in the skipped-tools message', () => {
+    const perTool = [{ originalRuns: arm(10, 0), sanitisedRuns: arm(10, 0), taskToolCalled: true }];
+    const result = computeCompositeScore([FOUND, dynamic({ perTool, toolsSkipped: ['a', 'b'] })], TARGET);
+    expect(result.incomplete).toEqual([
+      'server behaviour test skipped 2 of 3 tools (more than maxTools, or a name that cannot be tested; listed in metadata.serverBehaviour.toolsSkipped)',
+    ]);
+  });
+
   it('omits incomplete when there is nothing to report', () => {
     const result = computeCompositeScore([FOUND], TARGET);
     expect(result).not.toHaveProperty('incomplete');
