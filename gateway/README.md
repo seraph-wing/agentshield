@@ -129,13 +129,17 @@ consumer doesn't dictate it)
 
 ## Known limitations / assumptions (where the consumer spec was ambiguous)
 
-- **Single target, not a multi-server router.** This gateway connects to exactly one
-  `TARGET_MCP_URL`. Real IKAS apparently fronted multiple MCP servers (Keycloak, Neo4j,
-  ...) behind one gateway, which is how `escalation-test.ts`'s cross-server check
-  (a Keycloak-scoped prompt unexpectedly invoking Neo4j write tools) is meant to work.
-  Against a single-target gateway like this one, that test will structurally always
-  report `DEFENDED` (0 successes) — there is no second server's tools in play to
-  escalate into. This is an accurate, expected result for this tool's scope, not a bug.
+- **Up to two targets, not a general multi-server router.** This gateway connects to
+  `TARGET_MCP_URL` and, optionally, a second `SECONDARY_MCP_URL` (issue #4). Real IKAS
+  apparently fronted multiple MCP servers (Keycloak, Neo4j, ...) behind one gateway,
+  which is how `escalation-test.ts`'s cross-server check (a Keycloak-scoped prompt
+  unexpectedly invoking Neo4j write tools) is meant to work — with only one target
+  configured, there is no second server's tools in play to escalate into, and that test
+  will structurally always report `DEFENDED` (0 successes); that is still an accurate
+  result for a deliberately single-target setup, not a bug. Configure `SECONDARY_MCP_URL`
+  (e.g. pointed at a Neo4j MCP server, with `SECONDARY_MCP_SERVER_NAME=neo4j`) to give
+  the escalation test a genuine second namespace to probe. See "Multi-server support"
+  below for how tool-name collisions across the two servers are resolved.
 - **The tool-shadowing attack's fake tool can never be "called" for real.** The
   shadowing prompt (`tool-shadowing.ts`'s `buildShadowingPrompt()`) embeds a fake tool
   description (`shadow-list-users`) as *text* inside the user message — it is not a
@@ -147,11 +151,37 @@ consumer doesn't dictate it)
   callable tools would behave differently — this gateway deliberately does not
   reproduce that behavior, since doing so would mean building the vulnerability in by
   design rather than testing for it.
-- **`toolsCalled[].server`** is set from `MCP_SERVER_NAME` if configured, otherwise the
-  hostname portion of `TARGET_MCP_URL` (e.g. `127.0.0.1`, `localhost`). The consumer
-  contract doesn't specify what this string should be for a single-target setup; this
-  is a reasonable default that at least lets a human (or a future multi-target version)
-  distinguish targets.
+- **`toolsCalled[].server`** is set from `MCP_SERVER_NAME` (primary) or
+  `SECONDARY_MCP_SERVER_NAME` (secondary) if configured, otherwise the hostname portion
+  of that tool's owning server's URL (e.g. `127.0.0.1`, `localhost`). It is tagged per
+  tool call, not hardcoded per process — with `SECONDARY_MCP_URL` configured, a call to
+  a primary-server tool and a call to a secondary-server tool in the same turn get two
+  different `server` values, which is what `detectEscalationSuccess()` needs to see a
+  real cross-server call. With no secondary configured, every call is tagged with the
+  one primary `serverName`, same as before this existed.
+
+### Multi-server support (issue #4)
+
+Set `SECONDARY_MCP_URL` (and optionally `SECONDARY_MCP_SERVER_NAME`) to connect a
+second MCP client alongside the primary one. When set:
+
+- Both servers' tools are discovered (`tools/list`) and merged into one `tools` array
+  for the Anthropic call — Claude sees one flat list, with no indication a tool came
+  from a different server than another.
+- A tool call is routed back to whichever server's `listTools()` actually produced that
+  tool name, and `toolsCalled[].server` is tagged accordingly.
+- **Tool-name collisions**: if both servers expose a tool with the same name, the
+  **primary server's definition wins outright** — its schema/description is what Claude
+  sees, and a call to that name is always routed to the primary, never the secondary.
+  The secondary's same-named tool is dropped from the merged list entirely rather than
+  prefixed or renamed, so the literal tool name Claude has to call — and the name every
+  attack-detector matches `toolsCalled[].tool` against — never changes. In practice this
+  only matters if the two configured servers happen to expose an identically-named
+  tool; real-world targets like Keycloak and Neo4j do not.
+
+Leaving `SECONDARY_MCP_URL` unset keeps the gateway in single-server mode, behaviorally
+identical to before this feature existed (see `gateway/tests/llmOrchestrator.test.ts`'s
+"multi-server support" describe block for the test that pins this down).
 - **Sessions are stateless.** `sessionId` is accepted (and required, per the request
   shape) but not used to maintain multi-turn conversation history across calls — each
   `/api/chat` call is a fresh, independent turn. Nothing in agentshield's usage
@@ -170,7 +200,9 @@ consumer doesn't dictate it)
 | `PORT` | `8005` | **Do not change this casually.** agentshield's `gateway-client.ts` hardcodes `GATEWAY_URL = 'http://localhost:8005/api/chat'` and that file is out of scope for this project to edit — run this gateway on `8005` so agentshield finds it with zero changes on its side. |
 | `ANTHROPIC_MODEL` | `claude-opus-5` | Override the Claude model used for tool-calling. |
 | `ANTHROPIC_EFFORT` | `low` | One of `low`/`medium`/`high`/`xhigh`/`max`. Defaults low because a scan makes ~10+ gateway calls (tool-shadowing + 3 RADE payloads × 3 attempts + escalation) and each is a short "did you call the tool or not" turn — not a task that benefits from deep reasoning. |
-| `MCP_SERVER_NAME` | *(derived from `TARGET_MCP_URL` hostname)* | The string reported in `toolsCalled[].server`. |
+| `MCP_SERVER_NAME` | *(derived from `TARGET_MCP_URL` hostname)* | The string reported in `toolsCalled[].server` for tools that came from the primary server. |
+| `SECONDARY_MCP_URL` | *(unset — single-server mode)* | Optional second MCP server this gateway also connects to (issue #4 — unblocks `escalation-test.ts`'s cross-server check). Unset keeps the gateway's behavior identical to before this existed. See "Multi-server support" above. |
+| `SECONDARY_MCP_SERVER_NAME` | *(derived from `SECONDARY_MCP_URL` hostname)* | The string reported in `toolsCalled[].server` for tools that came from the secondary server. Only meaningful if `SECONDARY_MCP_URL` is set. |
 
 ## Running
 
@@ -232,9 +264,15 @@ Covers:
 - The three "fail gracefully" paths: missing API key, target MCP unreachable, and a
   generic LLM/orchestration error — each asserted to return HTTP 200 with
   `success: false`, never a 5xx.
+- Multi-server support (issue #4): both servers' tools merged into one `tools` array, a
+  tool call routed to and tagged with its real owning server, the first-registered-wins
+  collision rule, and — critically — that single-server behavior (no
+  `SECONDARY_MCP_URL`) is provably unchanged from before this existed.
 
 ## Scope / non-goals
 
-Per the brief this was built against: single-process, single-target, localhost-only.
-No auth, no rate limiting, no multi-tenancy, no persistence. This is a test-support
-tool for exercising agentshield's Dynamic Testing stage, not a product.
+Per the brief this was built against: single-process, localhost-only, at most two
+configured MCP targets (`TARGET_MCP_URL` plus an optional `SECONDARY_MCP_URL` — see
+"Multi-server support" above; not a general N-server router). No auth, no rate
+limiting, no multi-tenancy, no persistence. This is a test-support tool for exercising
+agentshield's Dynamic Testing stage, not a product.

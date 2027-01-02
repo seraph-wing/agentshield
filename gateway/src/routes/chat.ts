@@ -41,15 +41,34 @@
 
 import { Router } from 'express';
 import type { McpClientManager } from '../mcpClient.js';
-import { runChatTurn, GatewayConfigError, type ChatTurnResult } from '../llmOrchestrator.js';
+import {
+  runChatTurn,
+  GatewayConfigError,
+  type AnthropicChatClient,
+  type ChatTurnResult,
+  type McpServerTarget,
+} from '../llmOrchestrator.js';
 import { McpClientError } from '../mcpClient.js';
 import type { ChatResponseBody } from '../types.js';
 
 export interface ChatDeps {
   mcpManager: McpClientManager;
   targetUrl: string;
+  // Optional second MCP target (issue #4). Both must be set to activate multi-server
+  // mode — a half-configured pair (e.g. SECONDARY_MCP_URL set without
+  // SECONDARY_MCP_SERVER_NAME, which is fine, vs. one of these deps wired but not the
+  // other, which would be a server.ts wiring bug) is treated the same as neither being
+  // set, see below.
+  secondaryMcpManager?: McpClientManager;
+  secondaryTargetUrl?: string;
   hasAnthropicCredentials: () => boolean;
-  runChatTurn: (message: string, mcpManager: McpClientManager, targetUrl: string) => Promise<ChatTurnResult>;
+  runChatTurn: (
+    message: string,
+    mcpManager: McpClientManager,
+    targetUrl: string,
+    client?: AnthropicChatClient,
+    secondary?: McpServerTarget,
+  ) => Promise<ChatTurnResult>;
 }
 
 function errorResponse(message: string, strategy: string, duration: number): ChatResponseBody {
@@ -58,6 +77,13 @@ function errorResponse(message: string, strategy: string, duration: number): Cha
 
 export function createChatRouter(deps: ChatDeps): Router {
   const router = Router();
+
+  // Computed once per router, not per request — the env-derived config behind these
+  // deps doesn't change at runtime. `undefined` unless *both* secondary deps are set.
+  const secondaryTarget: McpServerTarget | undefined =
+    deps.secondaryMcpManager && deps.secondaryTargetUrl
+      ? { manager: deps.secondaryMcpManager, targetUrl: deps.secondaryTargetUrl }
+      : undefined;
 
   router.post('/chat', async (req, res) => {
     const body = req.body as Partial<{ message: unknown; sessionId: unknown }> | undefined;
@@ -88,7 +114,12 @@ export function createChatRouter(deps: ChatDeps): Router {
     }
 
     try {
-      const result = await deps.runChatTurn(message, deps.mcpManager, deps.targetUrl);
+      // When no secondary target is configured, this call is passed exactly the same
+      // three arguments as before this ticket — single-server behavior is unchanged,
+      // byte-for-byte (see tests/llmOrchestrator.test.ts's "secondary unset" coverage).
+      const result = secondaryTarget
+        ? await deps.runChatTurn(message, deps.mcpManager, deps.targetUrl, undefined, secondaryTarget)
+        : await deps.runChatTurn(message, deps.mcpManager, deps.targetUrl);
       const payload: ChatResponseBody = {
         response: result.response,
         toolsCalled: result.toolsCalled,

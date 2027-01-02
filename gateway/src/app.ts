@@ -18,6 +18,11 @@ export interface AppDeps {
   targetUrl: string;
   hasAnthropicCredentials: () => boolean;
   runChatTurn: ChatDeps['runChatTurn'];
+  // Optional second MCP target (issue #4 — SECONDARY_MCP_URL). Both must be present to
+  // activate multi-server mode; see createChatRouter in routes/chat.ts for how a
+  // partial pair (one set, one not) is treated the same as neither being set.
+  secondaryMcpManager?: McpClientManager;
+  secondaryTargetUrl?: string;
 }
 
 export function createApp(deps: AppDeps): Express {
@@ -38,6 +43,8 @@ export function createApp(deps: AppDeps): Express {
       targetUrl: deps.targetUrl,
       hasAnthropicCredentials: deps.hasAnthropicCredentials,
       runChatTurn: deps.runChatTurn,
+      secondaryMcpManager: deps.secondaryMcpManager,
+      secondaryTargetUrl: deps.secondaryTargetUrl,
     }),
   );
 

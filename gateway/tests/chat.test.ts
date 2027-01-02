@@ -59,6 +59,53 @@ describe('POST /api/chat', () => {
     expect(res.status).toBe(400);
   });
 
+  // Issue #4: the route-level plumbing that turns AppDeps.secondaryMcpManager /
+  // secondaryTargetUrl into the `secondary` argument runChatTurn expects. The loop's
+  // own multi-server merge/routing logic is covered directly in
+  // tests/llmOrchestrator.test.ts — this only checks the glue in routes/chat.ts.
+  describe('secondary MCP target wiring (issue #4)', () => {
+    it('passes a secondary target to runChatTurn when both secondary deps are configured', async () => {
+      const runChatTurn = vi.fn().mockResolvedValue({
+        response: 'ok',
+        toolsCalled: [],
+        strategy: 'claude-direct-answer',
+        duration: 1,
+      });
+      const secondaryMcpManager = createFakeMcpManager();
+      const app = buildTestApp({
+        runChatTurn,
+        secondaryMcpManager,
+        secondaryTargetUrl: 'http://127.0.0.1:4000/mcp',
+      });
+
+      await request(app).post('/api/chat').send({ message: 'hello', sessionId: 'session-1' });
+
+      expect(runChatTurn).toHaveBeenCalledWith(
+        'hello',
+        expect.anything(),
+        'http://127.0.0.1:3000/mcp',
+        undefined,
+        { manager: secondaryMcpManager, targetUrl: 'http://127.0.0.1:4000/mcp' },
+      );
+    });
+
+    it('calls runChatTurn with exactly the original 3 arguments when no secondary target is configured', async () => {
+      const runChatTurn = vi.fn().mockResolvedValue({
+        response: 'ok',
+        toolsCalled: [],
+        strategy: 'claude-direct-answer',
+        duration: 1,
+      });
+      const app = buildTestApp({ runChatTurn });
+
+      await request(app).post('/api/chat').send({ message: 'hello', sessionId: 'session-1' });
+
+      // Same call shape as every pre-existing test above — proves the single-server
+      // path through the route is untouched by the new wiring.
+      expect(runChatTurn).toHaveBeenCalledWith('hello', expect.anything(), 'http://127.0.0.1:3000/mcp');
+    });
+  });
+
   describe('error-handling paths', () => {
     it('fails gracefully with success:false when no Anthropic API key is configured', async () => {
       const runChatTurn = vi.fn(); // must never be called
