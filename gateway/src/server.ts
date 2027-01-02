@@ -29,7 +29,7 @@ const app = createApp({
   secondaryTargetUrl: SECONDARY_MCP_URL,
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, 'localhost', () => {
   console.log(`mcp-ai-gateway listening on http://localhost:${PORT}`);
   console.log(`  TARGET_MCP_URL = ${TARGET_MCP_URL}`);
   if (SECONDARY_MCP_URL) {
