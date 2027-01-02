@@ -117,7 +117,8 @@ export class McpClientManager {
     }
     // A list that failed on a later page is read again on the next call. A list cut at the page or
     // time limit is cached, because re-reading it on every chat request would cost up to 50 pages or 20 s.
-    if (!failed) this.toolsCache = tools;
+    // After a reset() in the meantime the list belongs to the old connection, so it is not cached.
+    if (!failed && this.client === client) this.toolsCache = tools;
     return tools;
   }
 
