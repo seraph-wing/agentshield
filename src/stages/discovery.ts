@@ -108,18 +108,18 @@ async function* bodyText(body: ReadableStream<Uint8Array>, maxBytes: number): As
 // Returns at the first complete answer line, so a server that keeps the stream open after its
 // answer still works.
 async function readFirstSseData(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Record<string, unknown>> {
-  let buf = '';
-  let scan = 0; // where to look for the next newline, so a long line is not rescanned
+  let buf = ''; // the unfinished line so far
   for await (const piece of bodyText(body, maxBytes)) {
-    buf += piece;
+    // Search only the new piece, so a long line is not rescanned on every read.
+    let start = 0;
     let nl: number;
-    while ((nl = buf.indexOf('\n', scan)) !== -1) {
-      const hit = parseSseDataLine(buf.slice(0, nl));
+    while ((nl = piece.indexOf('\n', start)) !== -1) {
+      const hit = parseSseDataLine(buf + piece.slice(start, nl));
       if (hit) return hit;
-      buf = buf.slice(nl + 1);
-      scan = 0;
+      buf = '';
+      start = nl + 1;
     }
-    scan = buf.length;
+    buf += piece.slice(start);
   }
   const hit = buf === '' ? null : parseSseDataLine(buf);
   if (hit) return hit;
