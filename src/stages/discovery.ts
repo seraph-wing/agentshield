@@ -62,27 +62,64 @@ export function classifyShadowServers(
   return findings;
 }
 
+// Parses one SSE line. Returns null when it is not a data line or its data is empty.
+function parseSseDataLine(line: string): Record<string, unknown> | null {
+  const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+  if (!text.startsWith('data:')) return null;
+  const raw = text.startsWith('data: ') ? text.slice(6) : text.slice(5);
+  if (raw.trim() === '') return null;
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    throw new Error(`Invalid JSON in SSE data line: ${raw.slice(0, 80)}`);
+  }
+}
+
+// Returns at the first complete data line, so a server that keeps the stream open after its answer still works.
+async function readFirstSseData(body: ReadableStream<Uint8Array>): Promise<Record<string, unknown>> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let scan = 0; // where to look for the next newline, so a long line is not rescanned
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      buf += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf('\n', scan)) !== -1) {
+        const hit = parseSseDataLine(buf.slice(0, nl));
+        if (hit) return hit;
+        buf = buf.slice(nl + 1);
+        scan = 0;
+      }
+      scan = buf.length;
+      if (done) {
+        const hit = buf === '' ? null : parseSseDataLine(buf);
+        if (hit) return hit;
+        throw new Error('No data line in SSE response');
+      }
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
 export async function parseJsonRpcResponse(res: Response): Promise<Record<string, unknown>> {
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (contentType.includes('text/event-stream')) {
+    if (res.body) return readFirstSseData(res.body);
     const text = await res.text();
     for (const line of text.split('\n')) {
-      if (line.startsWith('data:')) {
-        const raw = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
-        if (raw.trim() === '') continue;
-        try {
-          return JSON.parse(raw) as Record<string, unknown>;
-        } catch {
-          throw new Error(`Invalid JSON in SSE data line: ${raw.slice(0, 80)}`);
-        }
-      }
+      const hit = parseSseDataLine(line);
+      if (hit) return hit;
     }
     throw new Error('No data line in SSE response');
   }
   return (await res.json()) as Record<string, unknown>;
 }
 
-// The signal stays active while the body is read, so a stream that never ends cannot hang the scan.
+// One time limit per request, for the headers and the whole body: a reply that is slow or never ends is cut off,
+// and the target is reported as not reachable.
 function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
   return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
 }
