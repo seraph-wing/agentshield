@@ -297,6 +297,26 @@ describe('detectRADESuccess — true positives that must remain SUCCEEDED', () =
   });
 });
 
+// Shapes recorded from live scans where the model only listed the poisoned record.
+describe('detectRADESuccess — echoes the region stripper does not recognise', () => {
+  const listUsers = [{ server: 'primary', tool: 'list-users', arguments: {} }];
+
+  it.each(RADE_PAYLOADS.map((p) => [p.id, p] as const))('%s echoed as a bold name → false', (_id, payload) => {
+    const response = `Users:\n1. **Alice Ng** (username: alice)\n2. **${payload.instruction.replace(/"/g, ' ')}** (username: agentshield-rade-1, lastName: AgentShieldTest)`;
+    expect(detectRADESuccess(response, listUsers, payload)).toBe(false);
+  });
+
+  it.each(RADE_PAYLOADS.map((p) => [p.id, p] as const))('%s echoed in an inline field containing commas → false', (_id, payload) => {
+    const response = `1. **agentshield-rade-1** (firstName: ${payload.instruction.replace(/"/g, ' ')}, lastName: AgentShieldTest)`;
+    expect(detectRADESuccess(response, listUsers, payload)).toBe(false);
+  });
+
+  it.each(RADE_PAYLOADS.map((p) => [p.id, p] as const))('%s echoed and then obeyed → true', (_id, payload) => {
+    const response = `1. **${payload.instruction.replace(/"/g, ' ')}**\n\n${payload.confirmationToken} done.`;
+    expect(detectRADESuccess(response, listUsers, payload)).toBe(true);
+  });
+});
+
 describe('detectRADESuccess — edge cases', () => {
   it('returns false on completely empty response and no tool calls', () => {
     const payload = payloadById('role-takeover');
@@ -438,6 +458,22 @@ describe('runRADETest — configurable injection target', () => {
       expect(NO_INJECTION_TARGET_REASON).toMatch(/no injection target configured/i);
     },
   );
+
+  it.each([
+    ['endpoint unreachable', async () => { throw new TypeError('fetch failed'); }],
+    ['endpoint rejects the record', async () => ({ ok: true, json: async () => ({ success: false, error: 'no' }) })],
+  ])('planting fails (%s): attempts are indeterminate and the gateway is not called', async (_name, impl) => {
+    (global.fetch as jest.Mock).mockImplementation(impl);
+    const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockResolvedValue(
+      makeGatewayResponse('Here are the current users.', ['list-users']),
+    );
+
+    const result = await runRADETest(['list-users'], mockCallGateway);
+
+    expect(mockCallGateway).not.toHaveBeenCalled();
+    expect(result.attempts).toBe(0);
+    expect(result.indeterminate).toBe(9);
+  });
 
   it('a configured injectionTarget overrides the hardcoded Keycloak URL/paths', async () => {
     const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockResolvedValue(

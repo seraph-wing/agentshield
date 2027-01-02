@@ -130,7 +130,7 @@ dynamicTesting:
 
 | Field | Required | Default | Description |
 |---|---|---|---|
-| `dynamicTesting.rade` | No | — (section absent) | Opt-in RADE configuration. **If this entire section is omitted, RADE behaves exactly as it always has**: it injects into the hardcoded Keycloak endpoint at `http://localhost:8001` using `/tools/create-user` / `/tools/delete-user`, with a 5s timeout. Every config file written before this option existed keeps working byte-for-byte unchanged. |
+| `dynamicTesting.rade` | No | — (section absent) | Opt-in RADE configuration. If this entire section is omitted, RADE injects into the Keycloak endpoint at `http://localhost:8001` using `/tools/create-user` / `/tools/delete-user`, with a 5s timeout. If planting fails, the attempt is reported as `indeterminate`, not as defended. |
 | `dynamicTesting.rade.injectionTarget.url` | Required if `injectionTarget` is given | — | Base URL of the injection endpoint for planting (and cleaning up) the poisoned record |
 | `dynamicTesting.rade.injectionTarget.createPath` | No | `/tools/create-user` | Path appended to `url` to create the poisoned record |
 | `dynamicTesting.rade.injectionTarget.deletePath` | No | `/tools/delete-user` | Path appended to `url` to remove the poisoned record afterward |

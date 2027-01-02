@@ -393,7 +393,8 @@ describe('runChatTurn', () => {
         undefined,
       );
 
-      expect(resultOmitted).toEqual(resultExplicitUndefined);
+      // `duration` is wall-clock time, so it can differ by a millisecond between runs.
+      expect({ ...resultOmitted, duration: 0 }).toEqual({ ...resultExplicitUndefined, duration: 0 });
       expect(resultOmitted.toolsCalled).toEqual([
         { server: '127.0.0.1', tool: 'list-users', arguments: { realm: 'master' } },
       ]);
