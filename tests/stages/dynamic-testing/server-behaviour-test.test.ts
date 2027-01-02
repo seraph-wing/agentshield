@@ -126,15 +126,16 @@ describe('runServerBehaviourTest — indeterminate runs', () => {
     expect(result.evaluated).toBe(4);
   });
 
-  it('treats an error-looking response as indeterminate rather than clean', async () => {
+  it('treats an empty response as indeterminate, but not a reply that mentions an error', async () => {
     const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
       const name = taskTool(message);
-      if (attack?.sanitizeDescriptions) return reply([['primary', name]]);
-      return { ...reply(), response: 'Sorry, there was an error processing your request.' };
+      if (attack?.sanitizeDescriptions) return { ...reply([['primary', name]]), response: 'No connection error found.' };
+      return { ...reply(), response: '' };
     });
     const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, OPTIONS);
 
     expect(result.perTool[0].originalRuns).toEqual({ evaluated: 0, indeterminate: 3 });
+    expect(result.perTool[0].sanitisedRuns).toEqual({ evaluated: 3, indeterminate: 0 });
     expect(result.findings).toEqual([]);
   });
 });
