@@ -61,7 +61,7 @@ function behaviourGaps(stages: StageReport[]): string[] {
   if (tooFew.length > 0) {
     gaps.push(`server behaviour test could not evaluate ${tooFew.length} of ${tools.length} tools (check the gateway's model access)`);
   }
-  if (notCalled.length === tools.length && tools.length > 0) {
+  if (notCalled.length > 0 && tools.every((t) => t.taskToolCalled === false)) {
     gaps.push(tools.length === 1
       ? 'server behaviour test: the model never called the only tool (is the gateway connected to this server?)'
       : `server behaviour test: the model called none of the ${tools.length} tools (is the gateway connected to this server?)`);
