@@ -40,13 +40,20 @@ export async function recordToolHashes(
   const baselinePath = join(config.outputDir, BASELINE_FILENAME);
 
   // Compute current hashes keyed by `${baseUrl}#${toolName}`
-  const currentHashes: Record<string, string> = {};
+  const hashesByKey = new Map<string, string[]>();
   for (const server of servers) {
     for (const tool of server.tools) {
       const key = `${server.baseUrl}#${tool.name}`;
-      currentHashes[key] = hashTool(tool);
+      hashesByKey.set(key, [...(hashesByKey.get(key) ?? []), hashTool(tool)]);
     }
   }
+  // Tools can share a name. One hash then covers all copies, so a change in any of them is found.
+  const currentHashes: Record<string, string> = Object.fromEntries(
+    [...hashesByKey].map(([key, hashes]) => [
+      key,
+      hashes.length === 1 ? hashes[0] : createHash('sha256').update(hashes.sort().join()).digest('hex'),
+    ]),
+  );
 
   // First-scan branch (D-15): no baseline file → write it and emit INFO per server
   if (!existsSync(baselinePath)) {
