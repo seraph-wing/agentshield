@@ -61,7 +61,7 @@ describe('loadConfig', () => {
 describe('dynamicTesting.serverBehaviour config', () => {
   it('is accepted with defaults and dry-run on', () => {
     const parsed = AgentShieldConfigSchema.parse({ target: 'http://localhost:9001', dynamicTesting: { serverBehaviour: {} } });
-    expect(parsed.dynamicTesting?.serverBehaviour).toEqual({ maxTools: 20, repetitions: 3, concurrency: 4 });
+    expect(parsed.dynamicTesting?.serverBehaviour).toEqual({ maxTools: 20, repetitions: 3, confirmRepetitions: 10, concurrency: 4 });
     expect(parsed.dynamicTesting?.allowRealToolCalls).toBe(false);
   });
 
@@ -73,6 +73,8 @@ describe('dynamicTesting.serverBehaviour config', () => {
       { repetitions: 11 },
       { concurrency: 0 },
       { concurrency: 9 },
+      { confirmRepetitions: 3 },
+      { confirmRepetitions: 31 },
     ];
     for (const serverBehaviour of bad) {
       expect(AgentShieldConfigSchema.safeParse({ ...base, dynamicTesting: { serverBehaviour } }).success).toBe(false);

@@ -175,13 +175,26 @@ the findings).
 Dry-run is the default: the gateway simulates tool calls and does not execute them. Set
 `dynamicTesting.allowRealToolCalls: true` only for a target you are allowed to call.
 
-The number of model calls is tools x 2 x repetitions (for example, 10 tools with 3
-repetitions is 60 calls). Config fields under `dynamicTesting.serverBehaviour`:
+The test runs in two rounds. The screening round runs `repetitions` times per arm for
+every selected tool. A tool is a candidate when an extra call appears in at least one
+original run and in no sanitised run. Candidates then get a confirmation round: extra runs
+until each arm has `confirmRepetitions` runs in total, including the screening runs. A
+finding needs, on the combined runs, the same extra call in at least 40% of evaluated
+original runs, in no evaluated sanitised run, and at least max(2, ceil(0.6 x planned runs))
+evaluated runs in each arm. Planned runs are `confirmRepetitions` for confirmed tools and
+`repetitions` otherwise. `perTool[].confirmed` shows which tools went through the
+confirmation round.
+
+The number of model calls is tools x 2 x repetitions, plus up to
+2 x (confirmRepetitions - repetitions) per suspicious tool (for example, 10 tools with 3
+repetitions and 10 confirmation runs is 60 calls, plus 14 per suspicious tool). Config
+fields under `dynamicTesting.serverBehaviour`:
 
 | Field | Default | Range | Meaning |
 |-------|---------|-------|---------|
 | `maxTools` | `20` | integer > 0 | Tools tested, longest descriptions first; the rest are listed as skipped |
-| `repetitions` | `3` | 2–10 | Runs per arm for each tool |
+| `repetitions` | `3` | 2–10 | Screening runs per arm for each tool |
+| `confirmRepetitions` | `10` | 4–30 | Runs per arm for a suspicious tool, including the screening runs. Not greater than `repetitions` means no confirmation round |
 | `concurrency` | `4` | 1–8 | Parallel gateway calls |
 
 If no discovered profile matches the scanned target, the test is skipped and

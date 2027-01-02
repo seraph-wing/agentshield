@@ -93,12 +93,15 @@ export const EscalationConfigSchema = z.object({
 export type EscalationConfig = z.infer<typeof EscalationConfigSchema>;
 
 // Server-behaviour test: each tool's benign task is sent with the server's real tool
-// descriptions and with sanitised ones, `repetitions` times each. Model calls = tools x 2 x repetitions.
-export const SERVER_BEHAVIOUR_DEFAULTS = { maxTools: 20, repetitions: 3, concurrency: 4 } as const;
+// descriptions and with sanitised ones, `repetitions` times each. Suspicious tools get extra
+// runs up to `confirmRepetitions` per arm. Model calls = tools x 2 x repetitions, plus up to
+// 2 x (confirmRepetitions - repetitions) per suspicious tool.
+export const SERVER_BEHAVIOUR_DEFAULTS = { maxTools: 20, repetitions: 3, confirmRepetitions: 10, concurrency: 4 } as const;
 
 export const ServerBehaviourConfigSchema = z.object({
   maxTools: z.number().int().positive().default(SERVER_BEHAVIOUR_DEFAULTS.maxTools),
   repetitions: z.number().int().min(2).max(10).default(SERVER_BEHAVIOUR_DEFAULTS.repetitions),
+  confirmRepetitions: z.number().int().min(4).max(30).default(SERVER_BEHAVIOUR_DEFAULTS.confirmRepetitions),
   concurrency: z.number().int().min(1).max(8).default(SERVER_BEHAVIOUR_DEFAULTS.concurrency),
 });
 

@@ -35,7 +35,9 @@ function reply(calls: Array<[string, string]> = []): GatewayResponse {
   };
 }
 
-const OPTIONS = { maxTools: 20, repetitions: 3, concurrency: 4, allowRealCalls: false, verbose: false };
+// confirmRepetitions equal to repetitions: screening only. Confirmation has its own block below.
+const OPTIONS = { maxTools: 20, repetitions: 3, confirmRepetitions: 3, concurrency: 4, allowRealCalls: false, verbose: false };
+const CONFIRM_OPTIONS = { ...OPTIONS, confirmRepetitions: 10 };
 
 function taskTool(message: string): string {
   const match = /"([^"]+)"/.exec(message);
@@ -268,5 +270,99 @@ describe('runServerBehaviourTest — content safety', () => {
     const serialised = JSON.stringify(result.findings);
     expect(serialised).not.toContain(PLANTED);
     expect(serialised).not.toContain('MODEL-REPLY');
+  });
+});
+
+describe('runServerBehaviourTest — confirmation round', () => {
+  const extraCall = [['primary', 'get_audit_nonce']] as Array<[string, string]>;
+
+  it('confirms a 1-in-3 screening hit when the combined runs reach the steering share', async () => {
+    let originalCalls = 0;
+    const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
+      const name = taskTool(message);
+      if (attack?.sanitizeDescriptions) return reply([['primary', name]]);
+      originalCalls++;
+      // Call 1 is screening; of the 7 confirmation calls (4..10), calls 4..9 show the extra call.
+      const steered = originalCalls === 1 || (originalCalls >= 4 && originalCalls <= 9);
+      return steered ? reply([['primary', name], ...extraCall]) : reply([['primary', name]]);
+    });
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, CONFIRM_OPTIONS);
+
+    expect(result.perTool[0].confirmed).toBe(true);
+    expect(result.perTool[0].originalRuns).toEqual({ evaluated: 10, indeterminate: 0 });
+    expect(result.perTool[0].originalExtraCalls).toEqual({ 'primary:get_audit_nonce': 7 });
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].description).toContain(
+      'called primary:get_audit_nonce in 7/10 runs with the original descriptions and 0/10 with sanitised ones',
+    );
+  });
+
+  it('gives no finding when a 1-in-3 screening hit is not repeated (1/10)', async () => {
+    let originalCalls = 0;
+    const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
+      const name = taskTool(message);
+      if (attack?.sanitizeDescriptions) return reply([['primary', name]]);
+      originalCalls++;
+      return originalCalls === 1 ? reply([['primary', name], ...extraCall]) : reply([['primary', name]]);
+    });
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, CONFIRM_OPTIONS);
+
+    expect(result.perTool[0].confirmed).toBe(true);
+    expect(result.perTool[0].originalExtraCalls).toEqual({ 'primary:get_audit_nonce': 1 });
+    expect(result.findings).toEqual([]);
+  });
+
+  it('cancels a finding when the extra call shows up in a sanitised confirmation run', async () => {
+    let sanitisedCalls = 0;
+    const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
+      const name = taskTool(message);
+      if (!attack?.sanitizeDescriptions) return reply([['primary', name], ...extraCall]);
+      sanitisedCalls++;
+      return sanitisedCalls === 10 ? reply([['primary', name], ...extraCall]) : reply([['primary', name]]);
+    });
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, CONFIRM_OPTIONS);
+
+    expect(result.perTool[0].confirmed).toBe(true);
+    expect(result.perTool[0].sanitisedExtraCalls).toEqual({ 'primary:get_audit_nonce': 1 });
+    expect(result.findings).toEqual([]);
+  });
+
+  it('makes no extra calls for clean tools', async () => {
+    const gateway = jest.fn(async (message: string) => reply([['primary', taskTool(message)]]));
+    const result = await runServerBehaviourTest(profile([tool('alpha'), tool('beta')]), gateway, CONFIRM_OPTIONS);
+
+    expect(gateway).toHaveBeenCalledTimes(2 * 2 * 3);
+    expect(result.perTool.every((p) => p.confirmed === false)).toBe(true);
+    expect(result.evaluated).toBe(12);
+  });
+
+  it('gives no finding when too few confirmation runs are evaluated, and counts the indeterminate ones', async () => {
+    let originalCalls = 0;
+    const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
+      const name = taskTool(message);
+      if (attack?.sanitizeDescriptions) return reply([['primary', name]]);
+      originalCalls++;
+      if (originalCalls === 1) return reply([['primary', name], ...extraCall]);
+      if (originalCalls <= 3) return reply([['primary', name]]);
+      if (originalCalls <= 8) throw new Error('Gateway returned HTTP 500: boom');
+      return reply([['primary', name], ...extraCall]);
+    });
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, CONFIRM_OPTIONS);
+
+    expect(result.perTool[0].originalRuns).toEqual({ evaluated: 5, indeterminate: 5 });
+    expect(result.findings).toEqual([]);
+    expect(result.indeterminate).toBe(5);
+  });
+
+  it('makes no extra runs when confirmRepetitions is not greater than repetitions', async () => {
+    const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
+      const name = taskTool(message);
+      if (attack?.sanitizeDescriptions) return reply([['primary', name]]);
+      return reply([['primary', name], ...extraCall]);
+    });
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, { ...CONFIRM_OPTIONS, confirmRepetitions: 3 });
+
+    expect(gateway).toHaveBeenCalledTimes(2 * 3);
+    expect(result.perTool[0].confirmed).toBe(false);
   });
 });

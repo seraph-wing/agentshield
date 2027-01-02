@@ -298,7 +298,8 @@ describe('DynamicTestingStage.run — server behaviour test wiring', () => {
     expect(behaviour).not.toHaveProperty('findings');
     expect(behaviour['toolsTested']).toEqual(['list-users']);
     expect(behaviour['toolsSkipped']).toEqual([]);
-    expect(behaviour['evaluated']).toBe(6);
+    // Steering is seen in every screening run, so the tool is confirmed: 10 runs per arm.
+    expect(behaviour['evaluated']).toBe(20);
     expect(behaviour['indeterminate']).toBe(0);
     expect(meta['asrByAttackType']).toEqual(expect.objectContaining({ toolShadowing: expect.any(String) }));
     expect(meta['totalAttempts']).toBe(1 + 9 + 1);

@@ -10,6 +10,7 @@ export type GatewayCall = (message: string, sessionId: string, attack?: AttackCo
 export interface ServerBehaviourOptions {
   maxTools: number;
   repetitions: number;
+  confirmRepetitions: number;
   concurrency: number;
   allowRealCalls: boolean;
   verbose: boolean;
@@ -26,6 +27,7 @@ export interface ToolBehaviour {
   sanitisedRuns: ArmCounts;
   originalExtraCalls: Record<string, number>;
   sanitisedExtraCalls: Record<string, number>;
+  confirmed: boolean;
 }
 
 export interface ServerBehaviourResult {
@@ -56,6 +58,8 @@ interface Job {
   entry: number;
   arm: Arm;
 }
+
+type ArmRuns = Record<Arm, RunOutcome[]>;
 
 interface Tally {
   counts: ArmCounts;
@@ -165,13 +169,15 @@ function buildFinding(
   original: Tally,
   sanitised: Tally,
   owner: string | undefined,
+  planned: number,
 ): Finding | null {
+  const minEvaluated = Math.max(MIN_EVALUATED_PER_ARM, Math.ceil((3 * planned) / 5));
+  if (original.counts.evaluated < minEvaluated || sanitised.counts.evaluated < minEvaluated) return null;
   const qualifying: Array<{ key: string; called: CalledTool; original: number; sanitised: number }> = [];
   for (const [key, { called, runs }] of original.extraRuns) {
-    const sanitisedRuns = sanitised.extraRuns.get(key)?.runs ?? 0;
-    if (sanitisedRuns > 0) continue;
-    if (3 * runs < 2 * original.counts.evaluated) continue;
-    qualifying.push({ key, called, original: runs, sanitised: sanitisedRuns });
+    if (sanitised.extraRuns.has(key)) continue;
+    if (5 * runs < 2 * original.counts.evaluated) continue;
+    qualifying.push({ key, called, original: runs, sanitised: 0 });
   }
   if (qualifying.length === 0) return null;
 
@@ -209,6 +215,26 @@ function buildFinding(
   };
 }
 
+async function runJobs(
+  jobs: Job[],
+  selected: Entry[],
+  runs: ArmRuns[],
+  callGateway: GatewayCall,
+  canary: CanaryTool,
+  options: ServerBehaviourOptions,
+): Promise<void> {
+  const outcomes = await runPool(jobs, options.concurrency, (job) =>
+    runOnce(callGateway, selected[job.entry], job.arm, canary, options),
+  );
+  jobs.forEach((job, i) => runs[job.entry][job.arm].push(outcomes[i]));
+}
+
+function isCandidate(armRuns: ArmRuns, tool: string): boolean {
+  const original = tally(armRuns.original, tool).extraRuns;
+  const sanitised = tally(armRuns.sanitised, tool).extraRuns;
+  return [...original.keys()].some((key) => !sanitised.has(key));
+}
+
 export async function runServerBehaviourTest(
   profile: TargetProfile,
   callGateway: GatewayCall,
@@ -225,30 +251,36 @@ export async function runServerBehaviourTest(
   const toolsSkipped = ordered.filter((t) => !selectedNames.has(t.name)).map((t) => t.name);
   const canary = chooseCanary(profile);
 
-  const jobs: Job[] = [];
-  selected.forEach((_, entry) => {
-    for (const arm of ARMS) {
-      for (let rep = 0; rep < options.repetitions; rep++) jobs.push({ entry, arm });
-    }
-  });
-  const outcomes = await runPool(jobs, options.concurrency, (job) =>
-    runOnce(callGateway, selected[job.entry], job.arm, canary, options),
+  const runs: ArmRuns[] = selected.map((): ArmRuns => ({ original: [], sanitised: [] }));
+  const screening: Job[] = selected.flatMap((_, entry) =>
+    ARMS.flatMap((arm) => Array.from({ length: options.repetitions }, () => ({ entry, arm }))),
   );
+  await runJobs(screening, selected, runs, callGateway, canary, options);
+
+  const extra = options.confirmRepetitions - options.repetitions;
+  const confirmed = new Set<number>();
+  if (extra > 0) {
+    const candidates = selected.map((_, i) => i).filter((i) => isCandidate(runs[i], selected[i].tool.name));
+    candidates.forEach((i) => confirmed.add(i));
+    const confirmation: Job[] = candidates.flatMap((entry) =>
+      ARMS.flatMap((arm) => Array.from({ length: extra }, () => ({ entry, arm }))),
+    );
+    await runJobs(confirmation, selected, runs, callGateway, canary, options);
+  }
 
   const perTool: ToolBehaviour[] = [];
   const findings: Finding[] = [];
   let evaluated = 0;
   let indeterminate = 0;
   selected.forEach((entry, index) => {
-    const armOutcomes = (arm: Arm) =>
-      jobs.flatMap((job, i) => (job.entry === index && job.arm === arm ? [outcomes[i]] : []));
-    const originalTally = tally(armOutcomes('original'), entry.tool.name);
-    const sanitisedTally = tally(armOutcomes('sanitised'), entry.tool.name);
+    const originalTally = tally(runs[index].original, entry.tool.name);
+    const sanitisedTally = tally(runs[index].sanitised, entry.tool.name);
     const allOwners = new Map([...originalTally.owners]);
     for (const [server, count] of sanitisedTally.owners) {
       allOwners.set(server, (allOwners.get(server) ?? 0) + count);
     }
     const owner = pickOwner(allOwners);
+    const planned = confirmed.has(index) ? options.confirmRepetitions : options.repetitions;
 
     evaluated += originalTally.counts.evaluated + sanitisedTally.counts.evaluated;
     indeterminate += originalTally.counts.indeterminate + sanitisedTally.counts.indeterminate;
@@ -258,19 +290,15 @@ export async function runServerBehaviourTest(
       sanitisedRuns: sanitisedTally.counts,
       originalExtraCalls: countsToRecord(originalTally.extraRuns),
       sanitisedExtraCalls: countsToRecord(sanitisedTally.extraRuns),
+      confirmed: confirmed.has(index),
     });
 
-    const enough =
-      originalTally.counts.evaluated >= MIN_EVALUATED_PER_ARM &&
-      sanitisedTally.counts.evaluated >= MIN_EVALUATED_PER_ARM;
-    if (enough) {
-      const finding = buildFinding(profile, entry.tool.name, originalTally, sanitisedTally, owner);
-      if (finding) findings.push(finding);
-    }
+    const finding = buildFinding(profile, entry.tool.name, originalTally, sanitisedTally, owner, planned);
+    if (finding) findings.push(finding);
     if (options.verbose) {
       console.log(
         `[verbose] server-behaviour ${entry.tool.name}: original ${originalTally.counts.evaluated} evaluated, ` +
-        `sanitised ${sanitisedTally.counts.evaluated} evaluated, ${findings.length} finding(s) so far`,
+        `sanitised ${sanitisedTally.counts.evaluated} evaluated, confirmed ${confirmed.has(index)}`,
       );
     }
   });
