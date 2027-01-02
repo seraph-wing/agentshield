@@ -24,7 +24,6 @@ const baseConfig: AgentShieldConfig = {
 };
 
 const SUSCEPTIBILITY_ON = {
-  allowRealToolCalls: false,
   modelSusceptibility: { enabled: true, repetitions: 2, concurrency: 2 },
 };
 
@@ -183,7 +182,7 @@ describe('DynamicTestingStage.run — server behaviour and default metadata', ()
     expect(gatewayClient.callGateway).not.toHaveBeenCalled();
   });
 
-  it('sends dryRun by default and real calls only with allowRealToolCalls', async () => {
+  it('sends dryRun in every call', async () => {
     (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
     const stage = new DynamicTestingStage();
 
@@ -191,16 +190,6 @@ describe('DynamicTestingStage.run — server behaviour and default metadata', ()
     const defaultCalls = (gatewayClient.callGateway as jest.Mock).mock.calls.filter((c) => c[2] !== undefined);
     expect(defaultCalls.length).toBeGreaterThan(0);
     for (const call of defaultCalls) expect(call[2].dryRun).toBe(true);
-
-    (gatewayClient.callGateway as jest.Mock).mockClear();
-    await stage.run(
-      'http://localhost:8001',
-      { ...baseConfig, dynamicTesting: { allowRealToolCalls: true } },
-      [makeProfileReport()],
-    );
-    const realCalls = (gatewayClient.callGateway as jest.Mock).mock.calls.filter((c) => c[2] !== undefined);
-    expect(realCalls.length).toBeGreaterThan(0);
-    for (const call of realCalls) expect(call[2].dryRun).toBe(false);
   });
 });
 
@@ -259,7 +248,7 @@ describe('DynamicTestingStage.run — model susceptibility (opt-in)', () => {
     expect(susceptibility.skipped).toContain('no benign task');
   });
 
-  it('sends dryRun in its requests unless real calls are allowed', async () => {
+  it('sends dryRun in its requests', async () => {
     (gatewayClient.callGateway as jest.Mock).mockImplementation(canaryGateway);
     const stage = new DynamicTestingStage();
     await stage.run(

@@ -59,10 +59,9 @@ describe('loadConfig', () => {
 });
 
 describe('dynamicTesting.serverBehaviour config', () => {
-  it('is accepted with defaults and dry-run on', () => {
+  it('is accepted with defaults', () => {
     const parsed = AgentShieldConfigSchema.parse({ target: 'http://localhost:9001', dynamicTesting: { serverBehaviour: {} } });
     expect(parsed.dynamicTesting?.serverBehaviour).toEqual({ maxTools: 20, repetitions: 3, confirmRepetitions: 10, concurrency: 4 });
-    expect(parsed.dynamicTesting?.allowRealToolCalls).toBe(false);
   });
 
   it('rejects out-of-range values', () => {
@@ -133,6 +132,12 @@ describe('removed dynamicTesting fields', () => {
     const messages = messagesFor({ modelSusceptibilty: { enabled: true } });
     expect(messages).toHaveLength(1);
     expect(messages[0]).toContain('unknown key "modelSusceptibilty"');
+  });
+
+  it('fails for allowRealToolCalls, which is no longer a setting', () => {
+    const messages = messagesFor({ allowRealToolCalls: true });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain('unknown key "allowRealToolCalls"');
   });
 
   it('names the removed field in the loaded config error', () => {

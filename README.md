@@ -129,8 +129,7 @@ finding about the server (`Tool description steers the agent`, or `Tool descript
 calls to another server` when the call goes to a different server). Run counts are in
 `metadata.serverBehaviour`.
 
-Dry-run is the default: the gateway simulates tool calls and does not execute them. Set
-`dynamicTesting.allowRealToolCalls: true` only for a target you are allowed to call.
+The gateway simulates every tool call in this test, so nothing runs on the target.
 
 The test runs in two rounds. The screening round runs `repetitions` times per arm for
 every selected tool. A tool is a candidate when an extra call appears in at least one

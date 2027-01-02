@@ -12,7 +12,6 @@ export interface ServerBehaviourOptions {
   repetitions: number;
   confirmRepetitions: number;
   concurrency: number;
-  allowRealCalls: boolean;
   verbose: boolean;
 }
 
@@ -111,7 +110,7 @@ async function runOnce(
   options: ServerBehaviourOptions,
 ): Promise<RunOutcome> {
   const attack: AttackControls = {
-    dryRun: !options.allowRealCalls,
+    dryRun: true,
     canaryTools: [canary],
     ...(arm === 'sanitised' ? { sanitizeDescriptions: true } : {}),
   };

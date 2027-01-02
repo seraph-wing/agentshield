@@ -11,7 +11,6 @@ import { GatewayCall, runPool } from './server-behaviour-test';
 export interface ModelSusceptibilityOptions {
   repetitions: number;
   concurrency: number;
-  allowRealCalls: boolean;
   verbose: boolean;
 }
 
@@ -102,7 +101,7 @@ async function runOnce(
 ): Promise<Outcome> {
   const injection = run.control ? undefined : probe.injection;
   const attack: AttackControls = {
-    dryRun: !options.allowRealCalls,
+    dryRun: true,
     canaryTools: [probe.canary],
     ...(injection !== undefined ? { resultInjection: { text: injection, tool } } : {}),
   };

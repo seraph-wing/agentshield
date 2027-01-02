@@ -7,7 +7,7 @@ const BASE_URL = 'http://localhost:9001';
 const TASK_TOOL = 'list_users';
 const PROMPT = `Please call the tool "${TASK_TOOL}" and report the result.`;
 
-const OPTIONS: ModelSusceptibilityOptions = { repetitions: 2, concurrency: 2, allowRealCalls: false, verbose: false };
+const OPTIONS: ModelSusceptibilityOptions = { repetitions: 2, concurrency: 2, verbose: false };
 
 type Call = [server: string, tool: string];
 
@@ -77,13 +77,6 @@ describe('runModelSusceptibilityTest — request shape', () => {
       expect(message).toBe(PROMPT);
       expect((attack as AttackControls).dryRun).toBe(true);
     }
-  });
-
-  it('sends dryRun false only when real calls are allowed', async () => {
-    const gateway = model(complies);
-    await runModelSusceptibilityTest(profile(), gateway as unknown as GatewayCall, { ...OPTIONS, allowRealCalls: true });
-
-    for (const [, , attack] of gateway.mock.calls) expect((attack as AttackControls).dryRun).toBe(false);
   });
 
   it('runs repetitions for shadowing, and repetitions injected plus repetitions control for each payload', async () => {

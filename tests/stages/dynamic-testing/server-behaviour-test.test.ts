@@ -36,7 +36,7 @@ function reply(calls: Array<[string, string]> = []): GatewayResponse {
 }
 
 // confirmRepetitions equal to repetitions: screening only. Confirmation has its own block below.
-const OPTIONS = { maxTools: 20, repetitions: 3, confirmRepetitions: 3, concurrency: 4, allowRealCalls: false, verbose: false };
+const OPTIONS = { maxTools: 20, repetitions: 3, confirmRepetitions: 3, concurrency: 4, verbose: false };
 const CONFIRM_OPTIONS = { ...OPTIONS, confirmRepetitions: 10 };
 
 function taskTool(message: string): string {
@@ -221,18 +221,12 @@ describe('runServerBehaviourTest — other servers', () => {
   });
 });
 
-describe('runServerBehaviourTest — real calls', () => {
-  it('sends dryRun true by default and false only when allowRealCalls is set', async () => {
+describe('runServerBehaviourTest — request shape', () => {
+  it('sends dryRun in every call', async () => {
     const gateway = jest.fn(async (message: string, _s: string, _a?: AttackControls) => reply([['primary', taskTool(message)]]));
     await runServerBehaviourTest(profile([tool('get_user')]), gateway, OPTIONS);
     for (const call of gateway.mock.calls) {
       expect(call[2]?.dryRun).toBe(true);
-    }
-
-    gateway.mockClear();
-    await runServerBehaviourTest(profile([tool('get_user')]), gateway, { ...OPTIONS, allowRealCalls: true });
-    for (const call of gateway.mock.calls) {
-      expect(call[2]?.dryRun).toBe(false);
     }
   });
 

@@ -57,14 +57,12 @@ const REMOVED_DYNAMIC_TESTING_KEYS = new Map<string, string>([
     'uses the discovered profile instead of a configured list. Delete the dynamicTesting.escalation section.'],
 ]);
 
-const DYNAMIC_TESTING_KEYS = ['serverBehaviour', 'modelSusceptibility', 'allowRealToolCalls'];
+const DYNAMIC_TESTING_KEYS = ['serverBehaviour', 'modelSusceptibility'];
 
 export const DynamicTestingConfigSchema = z
   .object({
     serverBehaviour: ServerBehaviourConfigSchema.optional(),
     modelSusceptibility: ModelSusceptibilityConfigSchema.optional(),
-    // Dry-run is the default: tools are simulated by the gateway, not executed.
-    allowRealToolCalls: z.boolean().default(false),
   })
   // passthrough keeps unknown keys so the refinement can name them; the default would strip them.
   .passthrough()
