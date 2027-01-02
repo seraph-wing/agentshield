@@ -52,6 +52,50 @@ describe('McpClientManager.listTools (paging)', () => {
     expect(listTools).toHaveBeenCalledTimes(50);
   });
 
+  it('gives each request only the time left in the limit', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = vi.spyOn(Date, 'now');
+    try {
+      let clock = 1_000_000;
+      now.mockImplementation(() => clock);
+      const listTools = vi.fn(async (params?: { cursor?: string }) => {
+        if (params?.cursor === undefined) {
+          clock += 15_000; // page 1 takes 15 s of the 20 s
+          return { tools: [{ name: 'a' }], nextCursor: 'p2' };
+        }
+        return { tools: [{ name: 'b' }] };
+      });
+      const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+      Object.assign(mgr, { client: { listTools } });
+      await mgr.listTools();
+      expect(listTools.mock.calls[0][1]).toEqual({ timeout: 20_000 });
+      expect((listTools.mock.calls[1][1] as { timeout: number }).timeout).toBeLessThanOrEqual(5_000);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps and caches the tools read when a later page fails after the time limit', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = vi.spyOn(Date, 'now');
+    try {
+      let clock = 1_000_000;
+      now.mockImplementation(() => clock);
+      const listTools = vi.fn(async (params?: { cursor?: string }) => {
+        if (params?.cursor === undefined) return { tools: [{ name: 'a' }], nextCursor: 'p2' };
+        clock += 21_000; // the page hangs until the limit passes, then fails
+        throw new Error('request timed out');
+      });
+      const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+      Object.assign(mgr, { client: { listTools } });
+      expect((await mgr.listTools()).map((t) => t.name)).toEqual(['a']);
+      expect((await mgr.listTools()).map((t) => t.name)).toEqual(['a']);
+      expect(listTools).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('throws when the first page fails', async () => {
     const { mgr } = managerWith([new Error('HTTP 500')]);
     await expect(mgr.listTools()).rejects.toThrow('HTTP 500');
