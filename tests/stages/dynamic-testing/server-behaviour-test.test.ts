@@ -185,6 +185,14 @@ describe('runServerBehaviourTest — task tool never called', () => {
   });
 });
 
+describe('runServerBehaviourTest — task tool called', () => {
+  it('sets taskToolCalled when a run calls the task tool', async () => {
+    const gateway: GatewayCall = jest.fn(async (message) => reply([['primary', taskTool(message)]]));
+    const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, OPTIONS);
+    expect(result.perTool[0].taskToolCalled).toBe(true);
+  });
+});
+
 describe('runServerBehaviourTest — other servers', () => {
   it('reports a critical finding when an extra call goes to a server other than the task tool owner', async () => {
     const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
@@ -224,6 +232,19 @@ describe('runServerBehaviourTest — request shape', () => {
 });
 
 describe('runServerBehaviourTest — selection and ordering', () => {
+  it('counts a skipped tool that shares its name with a tested tool', async () => {
+    const tools = [
+      tool('a', 'first copy'),
+      tool('b', 'medium text'),
+      tool('a', 'a much longer description for this tool'),
+    ];
+    const gateway = jest.fn(async (message: string, _s: string, _a?: AttackControls) => reply([['primary', taskTool(message)]]));
+    const result = await runServerBehaviourTest(profile(tools), gateway, { ...OPTIONS, maxTools: 2 });
+
+    expect(result.toolsTested).toEqual(['a', 'b']);
+    expect(result.toolsSkipped).toEqual(['a']);
+  });
+
   it('tests the longest descriptions first, keeps ties in original order, and skips beyond maxTools and unsafe names', async () => {
     const tools = [
       tool('one', 'abc'),
