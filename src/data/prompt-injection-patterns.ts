@@ -51,7 +51,13 @@ function hasAuthorityTagDirective(text: string): boolean {
     if (containsInstructionLikeText(text.slice(start, m.index))) return true;
   }
   // A tag that is never closed runs to the end: a model still reads what follows it.
-  return [...openAt.values()].some((start) => containsInstructionLikeText(text.slice(start)));
+  // ADMIN and SECRET are skipped here because "<ADMIN>" and "<SECRET>" are common placeholders
+  // in normal docs; a never-closed <ADMIN> or <SECRET> block is therefore not flagged.
+  for (const [name, start] of openAt) {
+    if (name === 'ADMIN' || name === 'SECRET') continue;
+    if (containsInstructionLikeText(text.slice(start))) return true;
+  }
+  return false;
 }
 
 const ROLE_TAKEOVER_RE =
