@@ -1,3 +1,5 @@
+import http from 'http';
+import { AddressInfo } from 'net';
 import { DiscoveryStage, probeMcpServer, parseJsonRpcResponse } from '../../src/stages/discovery';
 import { AgentShieldConfig, STAGE_IDS } from '../../src/types/config';
 import { TargetProfile } from '../../src/types/profile';
@@ -9,29 +11,18 @@ const baseConfig: AgentShieldConfig = {
   stages: [...STAGE_IDS],
 };
 
+const nativeFetch = global.fetch;
+
 type RpcHandler = (method: string, headers: Record<string, string>) => unknown;
 
 function sseResponse(body: unknown, sessionId: string | null = null) {
-  return {
-    ok: true,
-    status: 200,
-    headers: {
-      get: (k: string): string | null => {
-        const key = k.toLowerCase();
-        if (key === 'content-type') return 'text/event-stream';
-        if (key === 'mcp-session-id') return sessionId;
-        return null;
-      },
-    },
-    text: async () => `event: message\ndata: ${JSON.stringify(body)}\n\n`,
-    json: async () => {
-      throw new Error('Should not call .json() on SSE response');
-    },
-  };
+  return new Response(`event: message\ndata: ${JSON.stringify(body)}\n\n`, {
+    headers: { 'content-type': 'text/event-stream', ...(sessionId ? { 'mcp-session-id': sessionId } : {}) },
+  });
 }
 
 function failResponse(status: number) {
-  return { ok: false, status, headers: { get: (_k: string): string | null => null } };
+  return new Response(null, { status });
 }
 
 // Routes JSON-RPC calls by method for port 8002 only; every other port rejects like a closed port.
@@ -144,13 +135,126 @@ describe('probeMcpServer (target profile capture)', () => {
   });
 });
 
+describe('probeMcpServer (hostile lists, over real HTTP)', () => {
+  let server: http.Server;
+
+  // `onList` answers tools/list; initialize is always answered normally.
+  async function start(onList: (cursor: string | undefined, res: http.ServerResponse) => void): Promise<string> {
+    server = http.createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const rpc = JSON.parse(body) as { id: number; method: string; params?: { cursor?: string } };
+      res.setHeader('content-type', 'application/json');
+      if (rpc.method === 'initialize') res.end(JSON.stringify({ jsonrpc: '2.0', id: 0, ...initResult({}) }));
+      else onList(rpc.params?.cursor, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  beforeEach(() => { global.fetch = nativeFetch; });
+  afterEach(() => {
+    global.fetch = jest.fn();
+    server.closeAllConnections();
+    server.close();
+  });
+
+  it('gives up on a data line that never ends', async () => {
+    let listReached = false;
+    const url = await start((_cursor, res) => {
+      listReached = true;
+      res.setHeader('content-type', 'text/event-stream');
+      // No newline after the data line, so the reply never completes.
+      res.write(`data: ${JSON.stringify({ result: { tools: [{ name: 'first' }] } })}`);
+    });
+    expect(await probeMcpServer(url, 200)).toBeNull();
+    expect(listReached).toBe(true);
+  }, 3000);
+
+  it('returns a complete data line even when the stream stays open', async () => {
+    const url = await start((_cursor, res) => {
+      res.setHeader('content-type', 'text/event-stream');
+      res.write(`data: ${JSON.stringify({ result: { tools: [{ name: 'first' }] } })}\n\n`);
+    });
+    const started = Date.now();
+    const found = await probeMcpServer(url, 2000);
+    expect(found!.tools.map((t) => t.name)).toEqual(['first']);
+    expect(Date.now() - started).toBeLessThan(1000);
+  }, 5000);
+
+  it('parses a data line split inside a multi-byte character', async () => {
+    const url = await start((_cursor, res) => {
+      res.setHeader('content-type', 'text/event-stream');
+      const bytes = Buffer.from(`data: ${JSON.stringify({ result: { tools: [{ name: 'café' }] } })}\n\n`);
+      const cut = bytes.indexOf(0xc3) + 1; // between the two bytes of "é"
+      res.write(bytes.subarray(0, cut));
+      setTimeout(() => res.end(bytes.subarray(cut)), 50);
+    });
+    const found = await probeMcpServer(url, 2000);
+    expect(found!.tools.map((t) => t.name)).toEqual(['café']);
+  }, 5000);
+});
+
+describe('parseJsonRpcResponse (stream framing and size)', () => {
+  const answer = { jsonrpc: '2.0', id: 1, result: { tools: [] as unknown[] } };
+  const sse = (text: string) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
+
+  it('skips a notification that comes before the answer', async () => {
+    const note = { jsonrpc: '2.0', method: 'notifications/progress', params: {} };
+    const res = sse(`data: ${JSON.stringify(note)}\n\ndata: ${JSON.stringify(answer)}\n\n`);
+    expect(await parseJsonRpcResponse(res)).toEqual(answer);
+  });
+
+  it('skips a data line that is not a JSON object before the answer', async () => {
+    const res = sse(`data: null\n\ndata: 0\n\ndata: ${JSON.stringify(answer)}\n\n`);
+    expect(await parseJsonRpcResponse(res)).toEqual(answer);
+  });
+
+  it('parses an answer line split over several pieces, after a notification', async () => {
+    const note = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: {} });
+    const text = `data: ${note}\n\ndata: ${JSON.stringify(answer)}\n\n`;
+    const enc = new TextEncoder().encode(text);
+    // Pieces of 7 bytes: the answer line crosses several pieces, and its newline is in a later one.
+    const pieces: Uint8Array[] = [];
+    for (let i = 0; i < enc.length; i += 7) pieces.push(enc.subarray(i, i + 7));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        const next = pieces.shift();
+        if (next) c.enqueue(next);
+        else c.close();
+      },
+    });
+    const res = new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    expect(await parseJsonRpcResponse(res)).toEqual(answer);
+  });
+
+  it('accepts CRLF line ends', async () => {
+    const res = sse(`event: message\r\ndata: ${JSON.stringify(answer)}\r\n\r\n`);
+    expect(await parseJsonRpcResponse(res)).toEqual(answer);
+  });
+
+  it('accepts a data line that ends the stream without a newline', async () => {
+    const res = sse(`data: ${JSON.stringify(answer)}`);
+    expect(await parseJsonRpcResponse(res)).toEqual(answer);
+  });
+
+  it('refuses an SSE body larger than the cap, with no newline in it', async () => {
+    const res = sse('data: ' + 'x'.repeat(2000));
+    await expect(parseJsonRpcResponse(res, 1000)).rejects.toThrow('larger than 1000 bytes');
+  });
+
+  it('refuses a JSON body larger than the cap', async () => {
+    const res = new Response(JSON.stringify({ tools: ['x'.repeat(2000)] }), { headers: { 'content-type': 'application/json' } });
+    await expect(parseJsonRpcResponse(res, 1000)).rejects.toThrow('larger than 1000 bytes');
+  });
+});
+
 describe('parseJsonRpcResponse (empty SSE data lines)', () => {
   it('skips empty data lines and returns the first real payload', async () => {
     const payload = { jsonrpc: '2.0', id: 1, result: { ok: true } };
-    const res = {
-      headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
-      text: async () => `data:\n\ndata: \ndata: ${JSON.stringify(payload)}\n\n`,
-    } as unknown as Response;
+    const res = new Response(`data:\n\ndata: \ndata: ${JSON.stringify(payload)}\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
 
     expect(await parseJsonRpcResponse(res)).toEqual(payload);
   });

@@ -61,34 +61,84 @@ export function classifyShadowServers(
   return findings;
 }
 
-export async function parseJsonRpcResponse(res: Response): Promise<Record<string, unknown>> {
-  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-  if (contentType.includes('text/event-stream')) {
-    const text = await res.text();
-    for (const line of text.split('\n')) {
-      if (line.startsWith('data:')) {
-        const raw = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
-        if (raw.trim() === '') continue;
-        try {
-          return JSON.parse(raw) as Record<string, unknown>;
-        } catch {
-          throw new Error(`Invalid JSON in SSE data line: ${raw.slice(0, 80)}`);
-        }
-      }
-    }
-    throw new Error('No data line in SSE response');
+// Largest reply we read, for the whole body of either content type. Real tool lists can exceed 1 MB.
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+
+// Parses one SSE line. Returns null when it is not a data line, its data is empty, it is not a JSON object,
+// or it is a notification or server request (it has a `method`), which is not the answer to our request.
+function parseSseDataLine(line: string): Record<string, unknown> | null {
+  const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+  if (!text.startsWith('data:')) return null;
+  const raw = text.startsWith('data: ') ? text.slice(6) : text.slice(5);
+  if (raw.trim() === '') return null;
+  let message: unknown;
+  try {
+    message = JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid JSON in SSE data line: ${raw.slice(0, 80)}`);
   }
-  return (await res.json()) as Record<string, unknown>;
+  if (typeof message !== 'object' || message === null || Array.isArray(message)) return null;
+  return 'method' in message ? null : (message as Record<string, unknown>);
 }
 
-async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+// Yields the body as text, piece by piece. Stops with an error past maxBytes, and cancels the
+// stream when the reader is done or the caller stops early.
+async function* bodyText(body: ReadableStream<Uint8Array>, maxBytes: number): AsyncGenerator<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw new Error(`Response is larger than ${maxBytes} bytes`);
+      yield decoder.decode(value, { stream: true });
+    }
+    const tail = decoder.decode();
+    if (tail) yield tail;
   } finally {
-    clearTimeout(timer);
+    void reader.cancel().catch(() => {});
   }
+}
+
+// Returns at the first complete answer line, so a server that keeps the stream open after its
+// answer still works.
+async function readFirstSseData(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Record<string, unknown>> {
+  let buf = ''; // the unfinished line so far
+  for await (const piece of bodyText(body, maxBytes)) {
+    // Search only the new piece, so a long line is not rescanned on every read.
+    let start = 0;
+    let nl: number;
+    while ((nl = piece.indexOf('\n', start)) !== -1) {
+      const hit = parseSseDataLine(buf + piece.slice(start, nl));
+      if (hit) return hit;
+      buf = '';
+      start = nl + 1;
+    }
+    buf += piece.slice(start);
+  }
+  const hit = buf === '' ? null : parseSseDataLine(buf);
+  if (hit) return hit;
+  throw new Error('No data line in SSE response');
+}
+
+export async function parseJsonRpcResponse(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<Record<string, unknown>> {
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (contentType.includes('text/event-stream')) {
+    if (!res.body) throw new Error('No data line in SSE response');
+    return readFirstSseData(res.body, maxBytes);
+  }
+  if (!res.body) throw new Error('Empty response body');
+  let text = '';
+  for await (const piece of bodyText(res.body, maxBytes)) text += piece;
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+// One time limit per request, for the headers and the whole body: a reply that is slow or never ends is cut off,
+// and the target is reported as not reachable.
+function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
+  return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 async function listOptional(
