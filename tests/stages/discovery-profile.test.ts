@@ -120,6 +120,16 @@ describe('probeMcpServer (target profile capture)', () => {
     expect(server!.prompts).toEqual([]);
   });
 
+  it.each(['resources', 'prompts'])('marks the lists incomplete when only %s/list fails', async (failing) => {
+    mockServer((method) => {
+      if (method === 'initialize') return initResult({ resources: {}, prompts: {} });
+      if (method === 'tools/list') return TOOLS;
+      if (method === `${failing}/list`) throw new Error('boom');
+      return { result: { resources: [], prompts: [] } };
+    });
+    expect((await probeMcpServer('http://localhost:8002', 2000))!.listsIncomplete).toBe(true);
+  });
+
   it('keeps discovery working when resources/list rejects at the network layer', async () => {
     (global.fetch as jest.Mock).mockImplementation((url: string, options: RequestInit) => {
       if (!url.includes(':8002')) return Promise.reject(new DOMException('Aborted', 'AbortError'));
