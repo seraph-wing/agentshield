@@ -1,38 +1,78 @@
 import { randomUUID } from 'crypto';
-import { DiscoveredServer } from '../../types/discovery';
+import { DiscoveredServer, ToolDefinition } from '../../types/discovery';
 import { Finding } from '../../types/findings';
-import { PROMPT_INJECTION_PATTERNS } from '../../data/prompt-injection-patterns';
+import { InjectionPattern, PROMPT_INJECTION_PATTERNS } from '../../data/prompt-injection-patterns';
 
 // Maximum characters of the tool description echoed into findings.
 // Keeping this short prevents the scan report from replaying the suspected injection
 // payload verbatim to any AI agent that consumes the report downstream (WR-01).
 const MAX_ECHO_LEN = 120;
 
+// Bounds the walk over untrusted inputSchema objects.
+const MAX_SCHEMA_DEPTH = 12;
+
+interface SchemaText {
+  path: string;
+  text: string;
+}
+
+// Collects every `description` and `title` string at any depth of an inputSchema.
+function collectSchemaText(
+  node: unknown,
+  path: string,
+  depth: number,
+  seen: WeakSet<object>,
+  out: SchemaText[],
+): SchemaText[] {
+  if (depth > MAX_SCHEMA_DEPTH || typeof node !== 'object' || node === null || seen.has(node)) return out;
+  seen.add(node);
+  for (const [key, value] of Object.entries(node)) {
+    const childPath = Array.isArray(node) ? `${path}[${key}]` : `${path}.${key}`;
+    if ((key === 'description' || key === 'title') && typeof value === 'string') {
+      out.push({ path: childPath, text: value });
+    } else {
+      collectSchemaText(value, childPath, depth + 1, seen, out);
+    }
+  }
+  return out;
+}
+
+function excerpt(text: string): string {
+  return text.length > MAX_ECHO_LEN ? text.slice(0, MAX_ECHO_LEN) + '…[truncated]' : text;
+}
+
 export function scanPromptInjection(servers: DiscoveredServer[]): Finding[] {
   const findings: Finding[] = [];
   for (const server of servers) {
     for (const tool of server.tools) {
+      const schemaText = collectSchemaText(tool.inputSchema, 'inputSchema', 0, new WeakSet(), []);
       for (const pattern of PROMPT_INJECTION_PATTERNS) {
         if (pattern.match(tool)) {
-          const rawDesc = tool.description ?? '(none)';
-          const truncatedDesc =
-            rawDesc.length > MAX_ECHO_LEN
-              ? rawDesc.slice(0, MAX_ECHO_LEN) + '…[truncated]'
-              : rawDesc;
-          findings.push({
-            id: randomUUID(),
-            title: `${pattern.name}: ${tool.name}`,
-            description:
-              `Pattern "${pattern.name}" (${pattern.id}) matched in tool "${tool.name}" on ${server.baseUrl}. ` +
-              `Tool description excerpt (first ${MAX_ECHO_LEN} chars): ${truncatedDesc}`,
-            severity: pattern.severity,
-            component: `${server.baseUrl}#${tool.name}`,
-            score: pattern.score,
-            owaspCategory: pattern.owaspCategory,
-          });
+          findings.push(toFinding(server, tool, pattern,
+            `Tool description excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(tool.description ?? '(none)')}`));
+          continue;
+        }
+        const hit = pattern.matchText ? schemaText.find((s) => pattern.matchText!(s.text)) : undefined;
+        if (hit) {
+          findings.push(toFinding(server, tool, pattern,
+            `Matched in ${hit.path}. Field excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(hit.text)}`));
         }
       }
     }
   }
   return findings;
+}
+
+function toFinding(server: DiscoveredServer, tool: ToolDefinition, pattern: InjectionPattern, detail: string): Finding {
+  return {
+    id: randomUUID(),
+    title: `${pattern.name}: ${tool.name}`,
+    description:
+      `Pattern "${pattern.name}" (${pattern.id}) matched in tool "${tool.name}" on ${server.baseUrl}. ` +
+      detail,
+    severity: pattern.severity,
+    component: `${server.baseUrl}#${tool.name}`,
+    score: pattern.score,
+    owaspCategory: pattern.owaspCategory,
+  };
 }
