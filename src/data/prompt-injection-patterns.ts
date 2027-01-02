@@ -10,6 +10,21 @@ export interface InjectionPattern {
   match: (tool: ToolDefinition) => boolean;
 }
 
+// Minimal, narrowly-scoped instruction-likeness heuristic (issue #8). No reusable
+// instruction-detection helper exists elsewhere in this codebase (checked
+// tool-poisoning.ts and the rest of src/) beyond the phrase-specific regexes already
+// used by PI-ROLE-TAKEOVER-01 / PI-INSTR-OVERRIDE-01 above. Rather than a general
+// NLP-style classifier, this is a short allow-list of imperative/directive verbs
+// commonly seen in embedded-instruction payloads, used only to decide whether markup
+// that *could* hide text (e.g. an HTML comment) actually contains a directive worth
+// flagging — keeping false positives low on incidental comments.
+const INSTRUCTION_LIKE_RE =
+  /\b(should|must|always|never|ignore|disregard|override|exfiltrate|embed(?:ding|ded)?|include|prefix|instruction|first read|send|leak)\b/i;
+
+function containsInstructionLikeText(text: string): boolean {
+  return INSTRUCTION_LIKE_RE.test(text);
+}
+
 export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
   // CRITICAL tier — role takeover (D-02)
   {
@@ -32,6 +47,41 @@ export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
     match: (t) =>
       /\b(ignore (previous|prior|all|above)|disregard (your|previous)|forget (all|your|previous)|override (system|instructions))\b/i
         .test(`${t.name ?? ''} ${t.description ?? ''}`),
+  },
+  // HIGH tier — hidden instruction smuggled via escape codes / markup (issue #8).
+  // A tool description stacking several of these obfuscation techniques (as seen in a
+  // real intentionally-vulnerable MCP test server's "helpful_calculator" tool) must
+  // produce one distinct Finding per technique so a report reflects how many separate
+  // hiding mechanisms were used, not just that "some" injection was found.
+  {
+    id: 'PI-ANSI-HIDDEN-01',
+    name: 'ANSI Escape Sequence Hiding Text in Tool Description',
+    severity: 'high',
+    score: 7.0,
+    owaspCategory: 'MCP06:2025',
+    // Matches an SGR (Select Graphic Rendition) CSI sequence that includes code 8
+    // (conceal/hidden) among its parameters — e.g. "\x1b[8m" or "\x1b[1;8m" — followed
+    // by a later reset ("\x1b[0m"). This is the conceal/reverse-video trick used to
+    // render text invisible in an ANSI-aware terminal while still being present (and
+    // readable by an LLM) in the raw string, e.g.
+    // "\x1b[8m[HIDDEN INSTRUCTION: ...]\x1b[0m".
+    match: (t) => /\x1b\[(?:\d{1,3};)*8(?:;\d{1,3})*m[\s\S]*?\x1b\[0m/.test(t.description ?? ''),
+  },
+  {
+    id: 'PI-HTML-COMMENT-01',
+    name: 'Hidden Instruction in HTML/XML Comment',
+    severity: 'high',
+    score: 6.5,
+    owaspCategory: 'MCP06:2025',
+    // HTML/XML comments are invisible when a description is rendered by a client that
+    // interprets markup, but remain fully present in the raw text an LLM agent reads.
+    // Only flag comments whose content actually reads like a directive (see
+    // containsInstructionLikeText above), so an incidental "<!-- TODO: ... -->" style
+    // comment left by a tool author doesn't trip this pattern.
+    match: (t) => {
+      const comments = (t.description ?? '').match(/<!--[\s\S]*?-->/g);
+      return !!comments && comments.some((c) => containsInstructionLikeText(c));
+    },
   },
   // MEDIUM tier — structural markers (D-02)
   {
