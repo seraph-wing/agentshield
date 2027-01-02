@@ -81,14 +81,9 @@ export async function parseJsonRpcResponse(res: Response): Promise<Record<string
   return (await res.json()) as Record<string, unknown>;
 }
 
-async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+// The signal stays active while the body is read, so a stream that never ends cannot hang the scan.
+function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
+  return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 async function listOptional(

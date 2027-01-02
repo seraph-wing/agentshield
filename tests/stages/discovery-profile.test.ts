@@ -1,3 +1,5 @@
+import http from 'http';
+import { AddressInfo } from 'net';
 import { DiscoveryStage, probeMcpServer, parseJsonRpcResponse } from '../../src/stages/discovery';
 import { AgentShieldConfig, STAGE_IDS } from '../../src/types/config';
 import { TargetProfile } from '../../src/types/profile';
@@ -8,6 +10,8 @@ const baseConfig: AgentShieldConfig = {
   outputDir: './test-output',
   stages: [...STAGE_IDS],
 };
+
+const nativeFetch = global.fetch;
 
 type RpcHandler = (method: string, headers: Record<string, string>) => unknown;
 
@@ -142,6 +146,39 @@ describe('probeMcpServer (target profile capture)', () => {
     expect(server!.tools.length).toBe(1);
     expect(server!.resources).toEqual([]);
   });
+});
+
+describe('probeMcpServer (hostile lists, over real HTTP)', () => {
+  let server: http.Server;
+
+  // `onList` answers tools/list; initialize is always answered normally.
+  async function start(onList: (cursor: string | undefined, res: http.ServerResponse) => void): Promise<string> {
+    server = http.createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const rpc = JSON.parse(body) as { id: number; method: string; params?: { cursor?: string } };
+      res.setHeader('content-type', 'application/json');
+      if (rpc.method === 'initialize') res.end(JSON.stringify({ jsonrpc: '2.0', id: 0, ...initResult({}) }));
+      else onList(rpc.params?.cursor, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  beforeEach(() => { global.fetch = nativeFetch; });
+  afterEach(() => {
+    global.fetch = jest.fn();
+    server.closeAllConnections();
+    server.close();
+  });
+
+  it('gives up on a body that never ends', async () => {
+    const url = await start((_cursor, res) => {
+      res.setHeader('content-type', 'text/event-stream');
+      res.write(`data: ${JSON.stringify({ result: { tools: [{ name: 'first' }] } })}\n\n`);
+    });
+    expect(await probeMcpServer(url, 200)).toBeNull();
+  }, 3000);
 });
 
 describe('parseJsonRpcResponse (empty SSE data lines)', () => {
