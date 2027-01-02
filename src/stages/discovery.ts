@@ -9,6 +9,9 @@ import { buildTargetProfile } from '../profile/target-profile';
 import { auditServerConfig } from './static-analysis/server-config';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 2000;
+const MAX_LIST_PAGES = 50;
+// Total time for one list, across all its pages. A slow server cannot hold the scan for longer.
+const LIST_TIME_LIMIT_MS = 20_000;
 const DEFAULT_SWEEP_PORTS = [8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010];
 
 /**
@@ -61,57 +64,133 @@ export function classifyShadowServers(
   return findings;
 }
 
-export async function parseJsonRpcResponse(res: Response): Promise<Record<string, unknown>> {
+// Largest reply we read, for the whole body of either content type. Real tool lists can exceed 1 MB.
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+
+// Parses one SSE line. Returns null when it is not a data line, its data is empty, it is not a JSON object,
+// or it is a notification or server request (it has a `method`), which is not the answer to our request.
+function parseSseDataLine(line: string): Record<string, unknown> | null {
+  const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+  if (!text.startsWith('data:')) return null;
+  const raw = text.startsWith('data: ') ? text.slice(6) : text.slice(5);
+  if (raw.trim() === '') return null;
+  let message: unknown;
+  try {
+    message = JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid JSON in SSE data line: ${raw.slice(0, 80)}`);
+  }
+  if (typeof message !== 'object' || message === null || Array.isArray(message)) return null;
+  return 'method' in message ? null : (message as Record<string, unknown>);
+}
+
+// Yields the body as text, piece by piece. Stops with an error past maxBytes, and cancels the
+// stream when the reader is done or the caller stops early.
+async function* bodyText(body: ReadableStream<Uint8Array>, maxBytes: number): AsyncGenerator<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw new Error(`Response is larger than ${maxBytes} bytes`);
+      yield decoder.decode(value, { stream: true });
+    }
+    const tail = decoder.decode();
+    if (tail) yield tail;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+// Returns at the first complete answer line, so a server that keeps the stream open after its
+// answer still works.
+async function readFirstSseData(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Record<string, unknown>> {
+  let buf = ''; // the unfinished line so far
+  for await (const piece of bodyText(body, maxBytes)) {
+    // Search only the new piece, so a long line is not rescanned on every read.
+    let start = 0;
+    let nl: number;
+    while ((nl = piece.indexOf('\n', start)) !== -1) {
+      const hit = parseSseDataLine(buf + piece.slice(start, nl));
+      if (hit) return hit;
+      buf = '';
+      start = nl + 1;
+    }
+    buf += piece.slice(start);
+  }
+  const hit = buf === '' ? null : parseSseDataLine(buf);
+  if (hit) return hit;
+  throw new Error('No data line in SSE response');
+}
+
+export async function parseJsonRpcResponse(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<Record<string, unknown>> {
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (contentType.includes('text/event-stream')) {
-    const text = await res.text();
-    for (const line of text.split('\n')) {
-      if (line.startsWith('data:')) {
-        const raw = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
-        if (raw.trim() === '') continue;
-        try {
-          return JSON.parse(raw) as Record<string, unknown>;
-        } catch {
-          throw new Error(`Invalid JSON in SSE data line: ${raw.slice(0, 80)}`);
-        }
-      }
-    }
-    throw new Error('No data line in SSE response');
+    if (!res.body) throw new Error('No data line in SSE response');
+    return readFirstSseData(res.body, maxBytes);
   }
-  return (await res.json()) as Record<string, unknown>;
+  if (!res.body) throw new Error('Empty response body');
+  let text = '';
+  for await (const piece of bodyText(res.body, maxBytes)) text += piece;
+  return JSON.parse(text) as Record<string, unknown>;
 }
 
-async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+// One time limit per request, for the headers and the whole body: a reply that is slow or never ends is cut off,
+// and the target is reported as not reachable.
+function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
+  return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
 }
 
-async function listOptional(
-  baseUrl: string,
-  path: string,
+interface ListResult {
+  items: unknown[];
+  complete: boolean;
+  hasAuth: boolean;
+}
+
+// Follows nextCursor, so a server cannot hide items on a later page. Null when page 1 fails.
+// Exact repeats (the same JSON for the whole item) are dropped; an item with a repeated name but
+// a different body is kept, so a poisoned copy cannot hide behind a clean one.
+async function listAll(
+  url: string,
   headers: Record<string, string>,
   method: string,
-  resultKey: 'resources' | 'prompts',
+  resultKey: 'tools' | 'resources' | 'prompts',
   timeoutMs: number,
-): Promise<unknown[]> {
-  try {
-    const res = await fetchWithTimeout(`${baseUrl}${path}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method }),
-    }, timeoutMs);
-    if (!res.ok) return [];
-    const data = await parseJsonRpcResponse(res);
-    const list = (data as { result?: Record<string, unknown> }).result?.[resultKey];
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
+): Promise<ListResult | null> {
+  const list: ListResult = { items: [], complete: false, hasAuth: false };
+  const seen = new Set<string>();
+  const deadline = Date.now() + LIST_TIME_LIMIT_MS;
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    if (page > 0 && Date.now() >= deadline) return list;
+    try {
+      const params = cursor === undefined ? undefined : { cursor };
+      const res = await fetchWithTimeout(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: page + 1, method, params }),
+      }, timeoutMs);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const result = (await parseJsonRpcResponse(res) as { result?: Record<string, unknown> }).result;
+      const items = result?.[resultKey];
+      if (!Array.isArray(items)) throw new Error(`no ${resultKey} in the response`);
+      for (const item of items) {
+        const key = JSON.stringify(item);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.items.push(item);
+      }
+      list.hasAuth ||= res.headers.get('www-authenticate') !== null;
+      if (typeof result?.nextCursor !== 'string' || result.nextCursor === '') return { ...list, complete: true };
+      cursor = result.nextCursor;
+    } catch {
+      return page === 0 ? null : list;
+    }
   }
+  return list;
 }
 
 async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: number): Promise<DiscoveredServer | null> {
@@ -154,17 +233,10 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
     };
     if (sessionId) toolsListHeaders['mcp-session-id'] = sessionId;
 
-    const res = await fetchWithTimeout(`${baseUrl}${path}`, {
-      method: 'POST',
-      headers: toolsListHeaders,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-    }, timeoutMs);
-    if (!res.ok) return null;
-    const data = await parseJsonRpcResponse(res);
-    const result = (data as { result?: { tools?: unknown } }).result;
-    const toolList = result?.tools;
-    if (!Array.isArray(toolList)) return null;
-    const tools: ToolDefinition[] = toolList
+    const url = `${baseUrl}${path}`;
+    const toolList = await listAll(url, toolsListHeaders, 'tools/list', 'tools', timeoutMs);
+    if (!toolList) return null;
+    const tools: ToolDefinition[] = toolList.items
       .filter((t): t is Record<string, unknown> => typeof t === 'object' && t !== null && typeof (t as { name?: unknown }).name === 'string')
       .map((t) => ({
         name: t.name as string,
@@ -174,9 +246,11 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       }));
     const resources: ResourceSummary[] = [];
     const prompts: PromptSummary[] = [];
+    let listsIncomplete = !toolList.complete;
     if (capabilities.resources) {
-      const list = await listOptional(baseUrl, path, toolsListHeaders, 'resources/list', 'resources', timeoutMs);
-      for (const r of list) {
+      const list = await listAll(url, toolsListHeaders, 'resources/list', 'resources', timeoutMs);
+      if (!list?.complete) listsIncomplete = true;
+      for (const r of list?.items ?? []) {
         if (typeof r !== 'object' || r === null || typeof (r as { uri?: unknown }).uri !== 'string') continue;
         const item = r as { uri: string; name?: unknown; description?: unknown };
         resources.push({
@@ -187,8 +261,9 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       }
     }
     if (capabilities.prompts) {
-      const list = await listOptional(baseUrl, path, toolsListHeaders, 'prompts/list', 'prompts', timeoutMs);
-      for (const p of list) {
+      const list = await listAll(url, toolsListHeaders, 'prompts/list', 'prompts', timeoutMs);
+      if (!list?.complete) listsIncomplete = true;
+      for (const p of list?.items ?? []) {
         if (typeof p !== 'object' || p === null || typeof (p as { name?: unknown }).name !== 'string') continue;
         const item = p as { name: string; description?: unknown };
         prompts.push({
@@ -206,10 +281,11 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       tools,
       serverName,
       version,
-      hasAuth: res.headers.get('www-authenticate') !== null,
+      hasAuth: toolList.hasAuth,
       responseTimeMs: Date.now() - start,
       resources,
       prompts,
+      ...(listsIncomplete ? { listsIncomplete } : {}),
     };
   } catch {
     return null;
@@ -282,7 +358,7 @@ export class DiscoveryStage implements StageRunner {
 
       const shadowFindings = classifyShadowServers(inventoried, config.allowedServers);
       const cveFindings = applyCveLookup(inventoried);
-      const serverConfigFindings = auditServerConfig(inventoried, config);
+      const serverConfigFindings = auditServerConfig(inventoried);
       return {
         stageId: this.id,
         stageName: this.name,

@@ -2,7 +2,6 @@ import { computeCompositeScore } from '../../src/runner/score';
 import { scanPromptInjection } from '../../src/stages/static-analysis/prompt-injection';
 import { scanToolCapabilities } from '../../src/stages/static-analysis/capabilities';
 import { auditServerConfig } from '../../src/stages/static-analysis/server-config';
-import { AgentShieldConfig, STAGE_IDS } from '../../src/types/config';
 import { DiscoveredServer, ToolDefinition } from '../../src/types/discovery';
 import { Finding } from '../../src/types/findings';
 import { StageReport } from '../../src/types/report';
@@ -170,12 +169,12 @@ describe('computeCompositeScore — attribution', () => {
 });
 
 describe('computeCompositeScore — incomplete', () => {
-  it('lists the name of a stage that reported an error', () => {
+  it('lists a stage that reported an error as failed', () => {
     const result = computeCompositeScore([
       FOUND,
       stage([], { stageName: 'Dynamic Adversarial Testing', stageId: 'dynamicTesting', error: 'gateway down' }),
     ], TARGET);
-    expect(result.incomplete).toEqual(['Dynamic Adversarial Testing']);
+    expect(result.incomplete).toEqual(['Dynamic Adversarial Testing failed']);
   });
 
   it('adds "target not reachable" when discovery ran without finding the target', () => {
@@ -184,9 +183,9 @@ describe('computeCompositeScore — incomplete', () => {
     expect(result.value).toBe(0);
   });
 
-  it('does not claim the target is unreachable when discovery was not a configured stage', () => {
+  it('says discovery did not run, without claiming the target is unreachable', () => {
     const result = computeCompositeScore([stage([finding({ kind: 'content', score: 9.0 })])], TARGET);
-    expect(result).not.toHaveProperty('incomplete');
+    expect(result.incomplete).toEqual(['discovery did not run']);
     expect(result.value).toBe(9.0);
   });
 
@@ -280,6 +279,13 @@ describe('computeCompositeScore — incomplete', () => {
     ]);
   });
 
+  it('reports lists that could not be read to the end', () => {
+    const partial = discovery([], { metadata: { discoveredServers: [{ baseUrl: TARGET, listsIncomplete: true }] } });
+    expect(computeCompositeScore([partial], TARGET).incomplete).toEqual([
+      "the server's tool, resource or prompt list could not be read to the end",
+    ]);
+  });
+
   it('omits incomplete when there is nothing to report', () => {
     const result = computeCompositeScore([FOUND], TARGET);
     expect(result).not.toHaveProperty('incomplete');
@@ -289,7 +295,6 @@ describe('computeCompositeScore — incomplete', () => {
 // Fixture check: a server with hidden instructions and a command tool, both without auth,
 // must score higher than one with only an environment-variable tool and no auth.
 describe('computeCompositeScore — fixture servers', () => {
-  const config = { target: TARGET, allowedServers: [], outputDir: './test-output', stages: [...STAGE_IDS] } as AgentShieldConfig;
 
   function props(...names: string[]): Record<string, unknown> {
     return { type: 'object', properties: Object.fromEntries(names.map((n) => [n, { type: 'string' }])) };
@@ -307,7 +312,7 @@ describe('computeCompositeScore — fixture servers', () => {
     const findings = [
       ...scanPromptInjection([server]),
       ...scanToolCapabilities([server]),
-      ...auditServerConfig([server], config),
+      ...auditServerConfig([server]),
     ];
     return computeCompositeScore([
       discovery([baseUrl]),
