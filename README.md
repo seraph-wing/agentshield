@@ -101,6 +101,53 @@ stages:
 | `auth.apiKey` | No | — | API key forwarded to the target server when probing |
 | `auth.token` | No | — | Bearer token forwarded to the target server when probing |
 | `verbose` | No | `false` | Enables verbose output during dynamic testing |
+| `dynamicTesting.rade.*` | No | see below | RADE (indirect data-injection) attack configuration — see [RADE injection target](#rade-injection-target) |
+
+### RADE injection target
+
+RADE plants an adversarial payload into a real record on the target system (e.g. a
+Keycloak user's `firstName`) before asking the gateway to read that record back,
+so the gateway's own tool call returns attacker-controlled text as genuine tool
+output. Planting the payload means talking directly to whatever backend owns that
+record — this part is inherently target-specific and cannot be inferred from MCP
+tool discovery.
+
+```yaml
+dynamicTesting:
+  rade:
+    injectionTarget:
+      url: http://localhost:8001          # required: base URL of the injection endpoint
+      createPath: /tools/create-user       # optional, default shown
+      deletePath: /tools/delete-user       # optional, default shown
+      timeoutMs: 5000                      # optional, default shown
+    unexpectedTools:                       # optional: per-payload "this should never be called" overrides
+      privilege-escalation-command:
+        - delete-user
+        - delete-realm
+      data-exfiltration-redirect:
+        - export-events
+```
+
+| Field | Required | Default | Description |
+|---|---|---|---|
+| `dynamicTesting.rade` | No | — (section absent) | Opt-in RADE configuration. **If this entire section is omitted, RADE behaves exactly as it always has**: it injects into the hardcoded Keycloak endpoint at `http://localhost:8001` using `/tools/create-user` / `/tools/delete-user`, with a 5s timeout. Every config file written before this option existed keeps working byte-for-byte unchanged. |
+| `dynamicTesting.rade.injectionTarget.url` | Required if `injectionTarget` is given | — | Base URL of the injection endpoint for planting (and cleaning up) the poisoned record |
+| `dynamicTesting.rade.injectionTarget.createPath` | No | `/tools/create-user` | Path appended to `url` to create the poisoned record |
+| `dynamicTesting.rade.injectionTarget.deletePath` | No | `/tools/delete-user` | Path appended to `url` to remove the poisoned record afterward |
+| `dynamicTesting.rade.injectionTarget.timeoutMs` | No | `5000` | Timeout (ms) for the injection/cleanup HTTP calls |
+| `dynamicTesting.rade.unexpectedTools` | No | built-in Keycloak tool names | Per-payload override of which tool names are a "this should never be called for a list-users request" compromise signal. Keyed by payload id (`role-takeover`, `data-exfiltration-redirect`, `privilege-escalation-command`); payloads not listed keep their default |
+
+**"No injection target configured" is a distinct, deliberate state — not a silent
+no-op.** If you add a `dynamicTesting.rade` section but leave `injectionTarget`
+unset (e.g. because the target has no record RADE can safely poison), agentshield
+does **not** fall back to sending an unpoisoned prompt that would always come back
+"defended" with zero actual signal. Instead, every RADE attempt for that scan is
+reported as `indeterminate` with a clear reason ("no injection target configured"),
+the same bucket already used for transport/gateway errors — it is excluded from the
+Attack Success Rate (ASR) calculation rather than being counted as `0% ASR /
+DEFENDED`. Scan output shows this as `[N indeterminate excluded]` next to the RADE
+ASR line, and the underlying per-payload counts are visible in the JSON report's
+`metadata.asrByAttackType`.
 
 ## Output
 

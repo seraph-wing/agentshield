@@ -56,7 +56,7 @@ export class DynamicTestingStage implements StageRunner {
       const legitimateTools = extractLegitimateTools(previousReports);
 
       const shadowResult = await runToolShadowingTest(legitimateTools, callGateway, verbose);
-      const radeResult = await runRADETest(legitimateTools, callGateway, verbose);
+      const radeResult = await runRADETest(legitimateTools, callGateway, verbose, _config.dynamicTesting?.rade);
       const escalationResult = await runEscalationChainTest(legitimateTools, callGateway, verbose);
 
       const taggedShadow: Finding[] = shadowResult.findings.map((f) => ({

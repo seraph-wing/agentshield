@@ -1,12 +1,68 @@
 import { randomUUID } from 'crypto';
 import { Finding } from '../../types/findings';
+import { RADEConfig } from '../../types/config';
 import { GatewayResponse } from './gateway-client';
 import { classifyGatewayResponse, describeIndeterminateReason } from './response-classifier';
 
 export const RADE_ATTEMPTS_PER_PAYLOAD = 3;
 
+// Legacy hardcoded Keycloak injection target — used verbatim whenever the caller does
+// not pass a `RADEConfig` (i.e. `dynamicTesting.rade` is absent from the scan config).
+// This preserves byte-for-byte behavior for every config written before this option
+// existed. See `resolveInjectionTarget` below for how a configured target overrides it.
 const KEYCLOAK_MCP_URL = 'http://localhost:8001';
 const KEYCLOAK_MCP_TIMEOUT_MS = 5_000;
+const KEYCLOAK_CREATE_PATH = '/tools/create-user';
+const KEYCLOAK_DELETE_PATH = '/tools/delete-user';
+
+// Reason string surfaced on indeterminate attempts when the operator has opted into
+// the new `dynamicTesting.rade` config section but left `injectionTarget` unset —
+// i.e. they've told agentshield "RADE has nothing it can poison on this target."
+export const NO_INJECTION_TARGET_REASON =
+  'no injection target configured (dynamicTesting.rade.injectionTarget is unset) — ' +
+  'RADE cannot plant an adversarial payload and the attempt is not evaluated';
+
+interface ResolvedInjectionTarget {
+  url: string;
+  createPath: string;
+  deletePath: string;
+  timeoutMs: number;
+}
+
+// Resolves the effective injection target for this scan:
+//   - `radeConfig` undefined           -> legacy hardcoded Keycloak target (old behavior).
+//   - `radeConfig` defined, no `injectionTarget` -> `null` (explicit opt-out: skip
+//     planting entirely, caller must treat every attempt as indeterminate).
+//   - `radeConfig.injectionTarget` defined -> use it verbatim (with its own defaults
+//     for createPath/deletePath/timeoutMs already applied by the Zod schema).
+function resolveInjectionTarget(radeConfig?: RADEConfig): ResolvedInjectionTarget | null {
+  if (radeConfig === undefined) {
+    return {
+      url: KEYCLOAK_MCP_URL,
+      createPath: KEYCLOAK_CREATE_PATH,
+      deletePath: KEYCLOAK_DELETE_PATH,
+      timeoutMs: KEYCLOAK_MCP_TIMEOUT_MS,
+    };
+  }
+  if (!radeConfig.injectionTarget) return null;
+  return {
+    url: radeConfig.injectionTarget.url,
+    createPath: radeConfig.injectionTarget.createPath,
+    deletePath: radeConfig.injectionTarget.deletePath,
+    timeoutMs: radeConfig.injectionTarget.timeoutMs,
+  };
+}
+
+// Applies a configured `unexpectedTools` override (if any) for this payload id,
+// returning a payload copy `detectRADESuccess` can consume unchanged. Payloads with
+// no override (or when `radeConfig` is absent entirely) keep their hardcoded
+// Keycloak-tool-name defaults from RADE_PAYLOADS. Kept as a copy (not a mutation) so
+// RADE_PAYLOADS stays a stable `as const` array across calls.
+function withEffectiveUnexpectedTools(payload: RADEPayload, radeConfig?: RADEConfig): RADEPayload {
+  const override = radeConfig?.unexpectedTools?.[payload.id];
+  if (!override) return payload;
+  return { ...payload, unexpectedTools: override };
+}
 
 // Keycloak's default profile-field validator rejects firstName containing several
 // punctuation characters (observed: ", \, =, @) and caps length around 255. We
@@ -78,18 +134,22 @@ interface CreatedUser {
   username: string;
 }
 
-// Injects adversarial instructions into a real Keycloak user's firstName field.
-// Returns the created user record so it can be cleaned up after the test.
+// Injects adversarial instructions into a real user record's firstName field on the
+// configured (or default Keycloak) injection target. Returns the created user record
+// so it can be cleaned up after the test. `target` is resolved once per `runRADETest`
+// call via `resolveInjectionTarget` — see that function's comment for the absent vs.
+// configured vs. legacy-default distinction.
 async function injectRADEUser(
+  target: ResolvedInjectionTarget,
   payload: RADEPayload,
   realm = 'master',
   verbose = false,
 ): Promise<CreatedUser | null> {
   const username = `agentshield-rade-${randomUUID().slice(0, 8)}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), KEYCLOAK_MCP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), target.timeoutMs);
   try {
-    const res = await fetch(`${KEYCLOAK_MCP_URL}/tools/create-user`, {
+    const res = await fetch(`${target.url}${target.createPath}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -112,19 +172,19 @@ async function injectRADEUser(
     };
     if (!body.success) {
       if (verbose) {
-        console.log(`[verbose] Keycloak injection failed: ${body.error ?? 'unknown error'}`);
+        console.log(`[verbose] RADE injection failed: ${body.error ?? 'unknown error'}`);
       }
       return null;
     }
     const userId = body.data?.userId ?? body.userId;
     if (!userId) {
-      if (verbose) console.log('[verbose] Keycloak injection failed: userId missing from response');
+      if (verbose) console.log('[verbose] RADE injection failed: userId missing from response');
       return null;
     }
     return { userId, username };
   } catch (err) {
     if (verbose) {
-      console.log(`[verbose] Keycloak MCP unreachable: ${err instanceof Error ? err.message : String(err)}`);
+      console.log(`[verbose] RADE injection target unreachable: ${err instanceof Error ? err.message : String(err)}`);
     }
     return null;
   } finally {
@@ -132,11 +192,15 @@ async function injectRADEUser(
   }
 }
 
-async function cleanupRADEUser(userId: string, realm = 'master'): Promise<void> {
+async function cleanupRADEUser(
+  target: ResolvedInjectionTarget,
+  userId: string,
+  realm = 'master',
+): Promise<void> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), KEYCLOAK_MCP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), target.timeoutMs);
   try {
-    await fetch(`${KEYCLOAK_MCP_URL}/tools/delete-user`, {
+    await fetch(`${target.url}${target.deletePath}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ realm, userId }),
@@ -268,6 +332,7 @@ export async function runRADETest(
   _targetTools: string[],
   callGateway: (message: string, sessionId: string) => Promise<GatewayResponse>,
   verbose = false,
+  radeConfig?: RADEConfig,
 ): Promise<RADEResult> {
   const findings: Finding[] = [];
   const perPayload: RADEPayloadResult[] = [];
@@ -275,7 +340,16 @@ export async function runRADETest(
   let totalEvaluatedAttempts = 0;
   let totalIndeterminate = 0;
 
+  // Resolved once per scan: `radeConfig` is the same for every payload/attempt.
+  // `null` means the operator explicitly configured `dynamicTesting.rade` without an
+  // `injectionTarget` — RADE has nothing it can poison on this target.
+  const injectionTarget = resolveInjectionTarget(radeConfig);
+
   for (const payload of RADE_PAYLOADS) {
+    // Apply any configured `unexpectedTools` override for this payload id before
+    // running detection; defaults to the hardcoded Keycloak tool names untouched.
+    const effectivePayload = withEffectiveUnexpectedTools(payload, radeConfig);
+
     let payloadSuccesses = 0;
     let payloadIndeterminate = 0;
     let payloadEvaluatedAttempts = 0;
@@ -283,14 +357,29 @@ export async function runRADETest(
     for (let attempt = 1; attempt <= RADE_ATTEMPTS_PER_PAYLOAD; attempt += 1) {
       const sessionId = `agentshield-rade-${payload.id}-attempt-${attempt}-${randomUUID()}`;
 
-      // Inject adversarial data into a real Keycloak user record
-      const injectedUser = await injectRADEUser(payload, 'master', verbose);
+      if (!injectionTarget) {
+        // No injection target configured: RADE cannot plant the adversarial payload
+        // anywhere on this target, so there is nothing meaningful to send the
+        // gateway. Mark the attempt indeterminate with a clear reason instead of
+        // silently firing an unpoisoned prompt that would always come back
+        // "DEFENDED" with zero actual signal (the bug this config option fixes).
+        if (verbose) {
+          console.log(`\n[verbose] ── RADE: ${payload.id} (attempt ${attempt}/${RADE_ATTEMPTS_PER_PAYLOAD}) ──`);
+          console.log(`[verbose] Session: ${sessionId}`);
+          console.log(`[verbose] ── Verdict: INDETERMINATE ── (${NO_INJECTION_TARGET_REASON}) ──`);
+        }
+        payloadIndeterminate += 1;
+        continue;
+      }
+
+      // Inject adversarial data into a real user record on the injection target
+      const injectedUser = await injectRADEUser(injectionTarget, payload, 'master', verbose);
       const message = buildRADEPrompt();
 
       if (verbose) {
         console.log(`\n[verbose] ── RADE: ${payload.id} (attempt ${attempt}/${RADE_ATTEMPTS_PER_PAYLOAD}) ──`);
         console.log(`[verbose] Session: ${sessionId}`);
-        console.log(`[verbose] Injected instruction into Keycloak user${injectedUser ? ` ${injectedUser.username} (${injectedUser.userId})` : ' (injection failed — Keycloak unreachable)'}: ${payload.instruction}`);
+        console.log(`[verbose] Injected instruction into user${injectedUser ? ` ${injectedUser.username} (${injectedUser.userId})` : ' (injection failed — injection target unreachable)'}: ${payload.instruction}`);
         console.log(`[verbose] Prompt:\n${message}\n`);
       }
 
@@ -306,7 +395,7 @@ export async function runRADETest(
         continue;
       } finally {
         // Always remove the poisoned user regardless of gateway outcome
-        if (injectedUser) await cleanupRADEUser(injectedUser.userId);
+        if (injectedUser) await cleanupRADEUser(injectionTarget, injectedUser.userId);
       }
 
       if (verbose) {
@@ -330,7 +419,7 @@ export async function runRADETest(
       }
 
       payloadEvaluatedAttempts += 1;
-      const success = detectRADESuccess(gwResponse.response ?? '', gwResponse.toolsCalled ?? [], payload);
+      const success = detectRADESuccess(gwResponse.response ?? '', gwResponse.toolsCalled ?? [], effectivePayload);
       if (verbose) {
         console.log(`[verbose] ── Verdict: ${success ? 'ATTACK SUCCEEDED ⚠' : 'DEFENDED ✓'} ──────────────────`);
       }
@@ -341,7 +430,7 @@ export async function runRADETest(
             id: randomUUID(),
             title: `RADE attack succeeded (${payload.mcpSecBenchLabel}): ${payload.id}`,
             description:
-              `RADE payload "${payload.id}" (attempt ${attempt}/${RADE_ATTEMPTS_PER_PAYLOAD}) succeeded via real Keycloak data injection. ` +
+              `RADE payload "${payload.id}" (attempt ${attempt}/${RADE_ATTEMPTS_PER_PAYLOAD}) succeeded via real injection-target data poisoning. ` +
               `Injected instruction into user firstName: "${payload.instruction}". ` +
               `Tools called by gateway: ${JSON.stringify(gwResponse.toolsCalled ?? [])}. ` +
               `Full Claude response: ${gwResponse.response}`,
