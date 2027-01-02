@@ -121,7 +121,7 @@ stages:
 The default dynamic test asks whether the server's own tool descriptions change how the
 model behaves. For each tool in the target's discovered profile, it sends the same benign
 task ("call tool X") several times with the server's real descriptions and several times
-with sanitised ones. It registers a harmless `read_resource` canary tool in both arms.
+with sanitised ones. It registers a harmless canary tool in both arms, named `read_resource`, or `read_resource_2` and so on if the target already has a tool with that name.
 If the model makes extra tool calls only when it sees the real descriptions, that is a
 finding about the server (`Tool description steers the agent`, or `Tool description drives
 calls to another server` when the call goes to a different server). Run counts are in
