@@ -1,5 +1,4 @@
 import { randomUUID } from 'crypto';
-import { AgentShieldConfig } from '../../types/config';
 import { DiscoveredServer } from '../../types/discovery';
 import { Finding } from '../../types/findings';
 
@@ -16,12 +15,11 @@ function isLoopbackUrl(rawUrl: string): boolean {
   return LOOPBACK_HOSTS.includes(host) || LOOPBACK_IPV4_RE.test(host);
 }
 
-export function auditServerConfig(servers: DiscoveredServer[], config: AgentShieldConfig): Finding[] {
-  const hasCredentials = Boolean(config.auth?.apiKey || config.auth?.token);
+export function auditServerConfig(servers: DiscoveredServer[]): Finding[] {
   const findings: Finding[] = [];
   for (const server of servers) {
     if (server.transport !== 'mcp-jsonrpc') continue;
-    if (!server.hasAuth && !hasCredentials) {
+    if (!server.hasAuth) {
       findings.push({
         id: randomUUID(),
         title: 'MCP server lists tools without authentication',
