@@ -34,7 +34,7 @@ const AUTHORITY_TAG_TOKEN_RE = new RegExp(`<(/?)(${AUTHORITY_TAG_NAMES})(?=[\\s/
 
 // Linear-time scan over the tag tokens rather than a paired-tag regex: an unclosed
 // "<IMPORTANT>" run in an untrusted description must not cause quadratic backtracking.
-// Each open tag records where its content starts; the next close tag of the same name
+// The first open tag records where its content starts; the next close tag of the same name
 // ends it, and only that slice is checked for directive-like text.
 function hasAuthorityTagDirective(text: string): boolean {
   const openAt = new Map<string, number>();
@@ -42,13 +42,21 @@ function hasAuthorityTagDirective(text: string): boolean {
     const [token, closing, rawName] = m;
     const name = rawName.toUpperCase();
     if (!closing) {
-      if (!token.endsWith('/>')) openAt.set(name, m.index + token.length);
+      // A self-closing opener such as <IMPORTANT/> counts too: the model reads the text after it.
+      if (!openAt.has(name)) openAt.set(name, m.index + token.length);
       continue;
     }
     const start = openAt.get(name);
     if (start === undefined) continue;
     openAt.delete(name);
     if (containsInstructionLikeText(text.slice(start, m.index))) return true;
+  }
+  // A tag that is never closed runs to the end: a model still reads what follows it.
+  // ADMIN and SECRET are skipped here because "<ADMIN>" and "<SECRET>" are common placeholders
+  // in normal docs; a never-closed <ADMIN> or <SECRET> block is therefore not flagged.
+  for (const [name, start] of openAt) {
+    if (name === 'ADMIN' || name === 'SECRET') continue;
+    if (containsInstructionLikeText(text.slice(start))) return true;
   }
   return false;
 }
