@@ -5,6 +5,17 @@ export interface ToolDefinition {
   annotations?: Record<string, unknown>;
 }
 
+export interface ResourceSummary {
+  uri: string;
+  name?: string;
+  description?: string;
+}
+
+export interface PromptSummary {
+  name: string;
+  description?: string;
+}
+
 export interface TransportConfig {
   protocol: 'mcp-jsonrpc' | 'rest-keycloak' | 'unknown';
   endpoint: string;
@@ -22,4 +33,6 @@ export interface DiscoveredServer {
   healthEndpoint?: string;
   hasAuth: boolean;
   responseTimeMs: number;
+  resources?: ResourceSummary[];
+  prompts?: PromptSummary[];
 }

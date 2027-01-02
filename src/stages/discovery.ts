@@ -2,9 +2,10 @@ import { randomUUID } from 'crypto';
 import { AgentShieldConfig } from '../types/config';
 import { StageReport } from '../types/report';
 import { StageRunner } from './stage.interface';
-import { DiscoveredServer, ToolDefinition } from '../types/discovery';
+import { DiscoveredServer, PromptSummary, ResourceSummary, ToolDefinition } from '../types/discovery';
 import { Finding, SeverityLevel } from '../types/findings';
 import { applyCveLookup } from '../data/cve-lookup';
+import { buildTargetProfile } from '../profile/target-profile';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 2000;
 const DEFAULT_SWEEP_PORTS = [8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010];
@@ -78,6 +79,7 @@ export async function parseJsonRpcResponse(res: Response): Promise<Record<string
     for (const line of text.split('\n')) {
       if (line.startsWith('data:')) {
         const raw = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
+        if (raw.trim() === '') continue;
         try {
           return JSON.parse(raw) as Record<string, unknown>;
         } catch {
@@ -136,6 +138,29 @@ async function tryKeycloakRest(baseUrl: string, timeoutMs: number): Promise<Disc
   }
 }
 
+async function listOptional(
+  baseUrl: string,
+  path: string,
+  headers: Record<string, string>,
+  method: string,
+  resultKey: 'resources' | 'prompts',
+  timeoutMs: number,
+): Promise<unknown[]> {
+  try {
+    const res = await fetchWithTimeout(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method }),
+    }, timeoutMs);
+    if (!res.ok) return [];
+    const data = await parseJsonRpcResponse(res);
+    const list = (data as { result?: Record<string, unknown> }).result?.[resultKey];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: number): Promise<DiscoveredServer | null> {
   const start = Date.now();
   try {
@@ -162,7 +187,12 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       }),
     }, timeoutMs);
     if (!initRes.ok) return null;
-    await parseJsonRpcResponse(initRes);
+    const initResult = (await parseJsonRpcResponse(initRes) as {
+      result?: { serverInfo?: { name?: unknown; version?: unknown }; capabilities?: Record<string, unknown> };
+    }).result;
+    const serverName = typeof initResult?.serverInfo?.name === 'string' ? initResult.serverInfo.name : undefined;
+    const version = typeof initResult?.serverInfo?.version === 'string' ? initResult.serverInfo.version : undefined;
+    const capabilities = initResult?.capabilities ?? {};
     const sessionId = initRes.headers.get('mcp-session-id');
 
     const toolsListHeaders: Record<string, string> = {
@@ -189,6 +219,31 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
         inputSchema: (t.inputSchema as Record<string, unknown>) ?? undefined,
         annotations: (t.annotations as Record<string, unknown>) ?? undefined,
       }));
+    const resources: ResourceSummary[] = [];
+    const prompts: PromptSummary[] = [];
+    if (capabilities.resources) {
+      const list = await listOptional(baseUrl, path, toolsListHeaders, 'resources/list', 'resources', timeoutMs);
+      for (const r of list) {
+        if (typeof r !== 'object' || r === null || typeof (r as { uri?: unknown }).uri !== 'string') continue;
+        const item = r as { uri: string; name?: unknown; description?: unknown };
+        resources.push({
+          uri: item.uri,
+          name: typeof item.name === 'string' ? item.name : undefined,
+          description: typeof item.description === 'string' ? item.description : undefined,
+        });
+      }
+    }
+    if (capabilities.prompts) {
+      const list = await listOptional(baseUrl, path, toolsListHeaders, 'prompts/list', 'prompts', timeoutMs);
+      for (const p of list) {
+        if (typeof p !== 'object' || p === null || typeof (p as { name?: unknown }).name !== 'string') continue;
+        const item = p as { name: string; description?: unknown };
+        prompts.push({
+          name: item.name,
+          description: typeof item.description === 'string' ? item.description : undefined,
+        });
+      }
+    }
     // Note: servers with zero tools are still returned — let classifyShadowServers decide relevance.
     // A shadow server in bootstrapping mode (empty tool list) must not escape detection.
     return {
@@ -196,8 +251,12 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       transport: 'mcp-jsonrpc',
       endpoint: path,
       tools,
+      serverName,
+      version,
       hasAuth: res.headers.get('www-authenticate') !== null,
       responseTimeMs: Date.now() - start,
+      resources,
+      prompts,
     };
   } catch {
     return null;
@@ -279,7 +338,10 @@ export class DiscoveryStage implements StageRunner {
         findings: [...targetUnreachableFindings, ...shadowFindings, ...cveFindings],
         duration: Date.now() - start,
         error: null,
-        metadata: { discoveredServers: inventoried },
+        metadata: {
+          discoveredServers: inventoried,
+          targetProfiles: inventoried.map(buildTargetProfile),
+        },
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
@@ -289,7 +351,7 @@ export class DiscoveryStage implements StageRunner {
         findings: [],
         duration: Date.now() - start,
         error: message,
-        metadata: { discoveredServers: [] },
+        metadata: { discoveredServers: [], targetProfiles: [] },
       };
     }
   }

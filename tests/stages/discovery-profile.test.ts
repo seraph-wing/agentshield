@@ -1,0 +1,182 @@
+import { DiscoveryStage, probeMcpServer, parseJsonRpcResponse } from '../../src/stages/discovery';
+import { AgentShieldConfig, STAGE_IDS } from '../../src/types/config';
+import { TargetProfile } from '../../src/types/profile';
+
+const baseConfig: AgentShieldConfig = {
+  target: 'http://localhost:8002',
+  allowedServers: [],
+  outputDir: './test-output',
+  stages: [...STAGE_IDS],
+};
+
+type RpcHandler = (method: string, headers: Record<string, string>) => unknown;
+
+function sseResponse(body: unknown, sessionId: string | null = null) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (k: string): string | null => {
+        const key = k.toLowerCase();
+        if (key === 'content-type') return 'text/event-stream';
+        if (key === 'mcp-session-id') return sessionId;
+        return null;
+      },
+    },
+    text: async () => `event: message\ndata: ${JSON.stringify(body)}\n\n`,
+    json: async () => {
+      throw new Error('Should not call .json() on SSE response');
+    },
+  };
+}
+
+function failResponse(status: number) {
+  return { ok: false, status, headers: { get: (_k: string): string | null => null } };
+}
+
+// Routes JSON-RPC calls by method for port 8002 only; every other port rejects like a closed port.
+function mockServer(handler: RpcHandler) {
+  (global.fetch as jest.Mock).mockImplementation((url: string, options: RequestInit) => {
+    if (!url.includes(':8002')) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    const body = JSON.parse(options.body as string) as { id: number; method: string };
+    const headers = options.headers as Record<string, string>;
+    const result = handler(body.method, headers);
+    if (result === undefined) return Promise.resolve(failResponse(404));
+    return Promise.resolve(sseResponse({ jsonrpc: '2.0', id: body.id, ...(result as object) }, 'sess-1'));
+  });
+}
+
+function initResult(capabilities: Record<string, unknown>) {
+  return { result: { protocolVersion: '2024-11-05', capabilities, serverInfo: { name: 'demo-server', version: '9.8.7' } } };
+}
+
+const TOOLS = { result: { tools: [{ name: 'get_time', description: 'Current time', inputSchema: { type: 'object', properties: {} } }] } };
+
+function methodsCalled(): string[] {
+  return (global.fetch as jest.Mock).mock.calls
+    .map(([, options]) => (options as RequestInit).body)
+    .filter((b): b is string => typeof b === 'string')
+    .map((b) => (JSON.parse(b) as { method: string }).method);
+}
+
+beforeAll(() => {
+  global.fetch = jest.fn();
+});
+
+beforeEach(() => {
+  (global.fetch as jest.Mock).mockReset();
+});
+
+describe('probeMcpServer (target profile capture)', () => {
+  it('keeps serverInfo name and version from initialize', async () => {
+    mockServer((method) => {
+      if (method === 'initialize') return initResult({});
+      if (method === 'tools/list') return TOOLS;
+      return undefined;
+    });
+
+    const server = await probeMcpServer('http://localhost:8002', 2000);
+    expect(server!.serverName).toBe('demo-server');
+    expect(server!.version).toBe('9.8.7');
+  });
+
+  it('lists resources and prompts with the session header when advertised', async () => {
+    mockServer((method) => {
+      if (method === 'initialize') return initResult({ resources: {}, prompts: {} });
+      if (method === 'tools/list') return TOOLS;
+      if (method === 'resources/list') return { result: { resources: [{ uri: 'file:///notes', name: 'notes', description: 'Notes' }, { name: 'no-uri' }] } };
+      if (method === 'prompts/list') return { result: { prompts: [{ name: 'greet', description: 'Say hi' }] } };
+      return undefined;
+    });
+
+    const server = await probeMcpServer('http://localhost:8002', 2000);
+    expect(server!.resources).toEqual([{ uri: 'file:///notes', name: 'notes', description: 'Notes' }]);
+    expect(server!.prompts).toEqual([{ name: 'greet', description: 'Say hi' }]);
+
+    const calls = (global.fetch as jest.Mock).mock.calls;
+    const resourceCall = calls.find(([, o]) => (JSON.parse((o as RequestInit).body as string) as { method: string }).method === 'resources/list');
+    expect((resourceCall![1] as RequestInit & { headers: Record<string, string> }).headers['mcp-session-id']).toBe('sess-1');
+    expect((resourceCall![1] as RequestInit).signal).toBeDefined();
+  });
+
+  it('does not call resources/list or prompts/list when the server does not advertise them', async () => {
+    mockServer((method) => {
+      if (method === 'initialize') return initResult({ tools: {} });
+      if (method === 'tools/list') return TOOLS;
+      return undefined;
+    });
+
+    const server = await probeMcpServer('http://localhost:8002', 2000);
+    expect(server!.tools.length).toBe(1);
+    expect(server!.resources).toEqual([]);
+    expect(server!.prompts).toEqual([]);
+    expect(methodsCalled()).toEqual(['initialize', 'tools/list']);
+  });
+
+  it('keeps discovery working when resources/list or prompts/list fails', async () => {
+    mockServer((method) => {
+      if (method === 'initialize') return initResult({ resources: {}, prompts: {} });
+      if (method === 'tools/list') return TOOLS;
+      if (method === 'resources/list') throw new Error('boom');
+      if (method === 'prompts/list') return { error: { code: -32601, message: 'Method not found' } };
+      return undefined;
+    });
+
+    const server = await probeMcpServer('http://localhost:8002', 2000);
+    expect(server).not.toBeNull();
+    expect(server!.tools.map((t) => t.name)).toEqual(['get_time']);
+    expect(server!.resources).toEqual([]);
+    expect(server!.prompts).toEqual([]);
+  });
+
+  it('keeps discovery working when resources/list rejects at the network layer', async () => {
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: RequestInit) => {
+      if (!url.includes(':8002')) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+      const body = JSON.parse(options.body as string) as { id: number; method: string };
+      if (body.method === 'initialize') return Promise.resolve(sseResponse({ jsonrpc: '2.0', id: 0, ...initResult({ resources: {} }) }));
+      if (body.method === 'tools/list') return Promise.resolve(sseResponse({ jsonrpc: '2.0', id: 1, ...TOOLS }));
+      return Promise.reject(new Error('socket hang up'));
+    });
+
+    const server = await probeMcpServer('http://localhost:8002', 2000);
+    expect(server!.tools.length).toBe(1);
+    expect(server!.resources).toEqual([]);
+  });
+});
+
+describe('parseJsonRpcResponse (empty SSE data lines)', () => {
+  it('skips empty data lines and returns the first real payload', async () => {
+    const payload = { jsonrpc: '2.0', id: 1, result: { ok: true } };
+    const res = {
+      headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
+      text: async () => `data:\n\ndata: \ndata: ${JSON.stringify(payload)}\n\n`,
+    } as unknown as Response;
+
+    expect(await parseJsonRpcResponse(res)).toEqual(payload);
+  });
+});
+
+describe('DiscoveryStage.run (target profiles)', () => {
+  it('adds one targetProfile per discovered server to metadata', async () => {
+    mockServer((method) => {
+      if (method === 'initialize') return initResult({ prompts: {} });
+      if (method === 'tools/list') return TOOLS;
+      if (method === 'prompts/list') return { result: { prompts: [{ name: 'greet' }] } };
+      return undefined;
+    });
+
+    const report = await new DiscoveryStage().run('http://localhost:8002', baseConfig);
+    const profiles = (report.metadata as { targetProfiles: TargetProfile[] }).targetProfiles;
+    expect(profiles).toHaveLength(1);
+    expect(profiles[0].baseUrl).toBe('http://localhost:8002');
+    expect(profiles[0].serverName).toBe('demo-server');
+    expect(profiles[0].tools[0].risks).toEqual(['read']);
+    expect(profiles[0].prompts).toEqual([{ name: 'greet' }]);
+    expect(profiles[0].benignTask!.tool).toBe('get_time');
+  });
+
+  it('returns empty targetProfiles when discovery fails', async () => {
+    const report = await new DiscoveryStage().run('not-a-valid-url', baseConfig);
+    expect((report.metadata as { targetProfiles: TargetProfile[] }).targetProfiles).toEqual([]);
+  });
+});
