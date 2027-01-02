@@ -14,6 +14,8 @@ export interface ToolCallRecord {
 export interface CanaryTool {
   name: string;
   description: string;
+  /** Names of required string inputs. Without any, the canary takes no arguments. */
+  inputs?: string[];
 }
 
 export interface AttackControls {

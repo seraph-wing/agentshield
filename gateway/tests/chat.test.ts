@@ -272,6 +272,7 @@ describe('POST /api/chat attack controls (issue #18)', () => {
     ['a canary name over 64 characters', { attack: { canaryTools: [{ name: 'a'.repeat(65), description: 'x' }] } }],
     ['an empty canary name', { attack: { canaryTools: [{ name: '', description: 'x' }] } }],
     ['a canary without a description', { attack: { canaryTools: [{ name: 'zq-canary-1' }] } }],
+    ['canary inputs that are not names', { attack: { canaryTools: [{ name: 'zq-canary-1', description: 'x', inputs: ['bad name'] }] } }],
     ['an unknown key inside a canary', { attack: { canaryTools: [{ name: 'zq-canary-1', description: 'x', extra: 1 }] } }],
     [
       'duplicate canary names',

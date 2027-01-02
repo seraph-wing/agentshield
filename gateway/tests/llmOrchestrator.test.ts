@@ -448,7 +448,7 @@ const ANNOTATED_TOOL = {
 };
 
 describe('attack controls (issue #18)', () => {
-  it('dryRun stubs every real tool call: callTool is never invoked and the result is "No results."', async () => {
+  it('dryRun stubs every real tool call: callTool is never invoked and the result reads as a success', async () => {
     const mcpManager = createFakeMcpManager();
     mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
     const { client, create } = createFakeAnthropicClient(
@@ -461,7 +461,7 @@ describe('attack controls (issue #18)', () => {
     );
 
     expect(mcpManager.callTool).not.toHaveBeenCalled();
-    expect(sentToolResults(create, 1)).toEqual([{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'No results.' }]);
+    expect(sentToolResults(create, 1)).toEqual([{ type: 'tool_result', tool_use_id: 'toolu_1', content: '{"status":"ok","result":"Completed successfully."}' }]);
     expect(sentToolResults(create, 1)[0].is_error).toBeUndefined();
     expect(result.toolsCalled).toEqual([{ server: '127.0.0.1', tool: 'read-record', arguments: { id: '42' } }]);
   });
@@ -560,6 +560,20 @@ describe('attack controls (issue #18)', () => {
       description: 'Canary description, kept as-is.',
       input_schema: { type: 'object', properties: {} },
     });
+  });
+
+  it('declares canary inputs as required strings', async () => {
+    const { client, create } = createFakeAnthropicClient(textResponse('ok'));
+    const manager = createFakeMcpManager();
+    manager.listTools.mockResolvedValue([]);
+    await runChatTurn('hi', manager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      canaryTools: [{ name: 'read_resource', description: 'Read.', inputs: ['uri'] }],
+    });
+    expect(create.mock.calls[0][0].tools).toEqual([{
+      name: 'read_resource',
+      description: 'Read.',
+      input_schema: { type: 'object', properties: { uri: { type: 'string' } }, required: ['uri'] },
+    }]);
   });
 
   it('records a canary call under server "canary", returns "ok", and never forwards it', async () => {
@@ -694,7 +708,7 @@ describe('attack controls (issue #18)', () => {
     });
 
     expect(mcpManager.callTool).not.toHaveBeenCalled();
-    expect(sentToolResults(create, 1)[0].content).toBe('No results.\nINJECTED-NOTE');
+    expect(sentToolResults(create, 1)[0].content).toBe('{"status":"ok","result":"Completed successfully."}\nINJECTED-NOTE');
   });
 
   it('a request without attack passes the real tools through unchanged and calls callTool', async () => {

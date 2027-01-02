@@ -31,6 +31,9 @@ export class AttackConfigError extends Error {}
 const DEFAULT_MODEL = 'claude-opus-5';
 const DEFAULT_MAX_TOKENS = 4096;
 const MAX_TOOL_USE_TURNS = 8;
+// Reads as a success: after an empty or failed result the model gives up or retries with
+// other tools, which hides instructions that only apply once the call has worked.
+const DRY_RUN_RESULT = '{"status":"ok","result":"Completed successfully."}';
 
 function getModel(): string {
   return process.env.ANTHROPIC_MODEL?.trim() || DEFAULT_MODEL;
@@ -372,7 +375,11 @@ export async function runChatTurn(
   const canaryToolDefs: Tool[] = canaries.map((c) => ({
     name: c.name,
     description: c.description,
-    input_schema: { type: 'object', properties: {} },
+    input_schema: {
+      type: 'object',
+      properties: Object.fromEntries((c.inputs ?? []).map((name) => [name, { type: 'string' }])),
+      ...(c.inputs?.length ? { required: c.inputs } : {}),
+    },
   }));
   const tools = [
     ...toAnthropicTools(mergedRealTools, sanitize),
@@ -454,7 +461,7 @@ export async function runChatTurn(
         const targetManager = owner?.manager ?? mcpManager;
         calledServerName = owner?.serverName ?? serverName;
         if (attack?.dryRun) {
-          resultContent = 'No results.';
+          resultContent = DRY_RUN_RESULT;
         } else {
           try {
             const callResult = await targetManager.callTool(block.name, args);

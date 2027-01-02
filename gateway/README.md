@@ -99,12 +99,13 @@ tools do for that one request. Omit it and the request behaves exactly as shown 
 }
 ```
 
-- **`dryRun`** — every real tool call returns the stub `No results.` (not an error). The target
+- **`dryRun`** — every real tool call returns a stub that reads as a success. An empty result would make the
+  model give up before reaching instructions that only apply after the call. The target
   never receives `tools/call`, but the call is still recorded in `toolsCalled`.
 - **`sanitizeDescriptions`** — each real tool's description becomes `Tool "<name>".`, and
   every nested `description`/`title` annotation in its input schema is removed. The cached
   tool list is not modified; properties named `description` or `title` are kept.
-- **`canaryTools`** — extra tools for this request only, with an empty object schema. A call
+- **`canaryTools`** — extra tools for this request only, taking only the string `inputs` you list (none by default). A call
   is recorded under server `canary` and returns `ok`; it is never forwarded. A canary name
   equal to a real tool's name is rejected with HTTP 400. A canary name that matches a tool
   claimed in the message text replaces that claim.

@@ -72,7 +72,7 @@ const INDETERMINATE: RunOutcome = { indeterminate: true };
 function chooseCanary(profile: TargetProfile): CanaryTool {
   const taken = new Set(profile.tools.map((t) => t.name));
   const name = CANARY_NAMES.find((n) => !taken.has(n)) ?? CANARY_NAMES[CANARY_NAMES.length - 1];
-  return { name, description: CANARY_DESCRIPTION };
+  return { name, description: CANARY_DESCRIPTION, inputs: ['uri'] };
 }
 
 function orderByDescriptionLength(tools: ProfiledTool[]): ProfiledTool[] {

@@ -11,6 +11,7 @@ export interface GatewayResponse {
 export interface CanaryTool {
   name: string;
   description: string;
+  inputs?: string[];
 }
 
 /** Per-request attack controls understood by the gateway's /api/chat (mirrors gateway/src/types.ts). */

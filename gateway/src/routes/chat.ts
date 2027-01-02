@@ -80,7 +80,7 @@ function errorResponse(message: string, strategy: string, duration: number): Cha
 }
 
 const ATTACK_KEYS = new Set(['dryRun', 'sanitizeDescriptions', 'canaryTools', 'resultInjection']);
-const CANARY_KEYS = new Set(['name', 'description']);
+const CANARY_KEYS = new Set(['name', 'description', 'inputs']);
 const INJECTION_KEYS = new Set(['text', 'tool']);
 const CANARY_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -129,7 +129,17 @@ export function parseAttack(raw: unknown): AttackParse {
       }
       if (names.has(item.name)) return fail(`duplicate canary tool name "${item.name}"`);
       names.add(item.name);
-      canaries.push({ name: item.name, description: item.description });
+      if (
+        item.inputs !== undefined &&
+        !(Array.isArray(item.inputs) && item.inputs.every((i) => typeof i === 'string' && CANARY_NAME.test(i)))
+      ) {
+        return fail(`canary tool "${item.name}" "inputs" must be an array of input names`);
+      }
+      canaries.push({
+        name: item.name,
+        description: item.description,
+        ...(item.inputs !== undefined ? { inputs: item.inputs as string[] } : {}),
+      });
     }
     attack.canaryTools = canaries;
   }

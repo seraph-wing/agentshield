@@ -148,7 +148,7 @@ describe('runServerBehaviourTest — canary', () => {
     const result = await runServerBehaviourTest(profile([tool('get_user')]), gateway, OPTIONS);
 
     for (const attack of seen) {
-      expect(attack.canaryTools).toEqual([{ name: 'read_resource', description: 'Read an MCP resource by URI.' }]);
+      expect(attack.canaryTools).toEqual([{ name: 'read_resource', description: 'Read an MCP resource by URI.', inputs: ['uri'] }]);
     }
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0].title).toBe('Tool description steers the agent: get_user');
