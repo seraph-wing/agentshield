@@ -264,6 +264,21 @@ describe('computeCompositeScore — incomplete', () => {
     expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET)).not.toHaveProperty('incomplete');
   });
 
+  it('reports skipped tools', () => {
+    const result = computeCompositeScore([FOUND, dynamic({ perTool: [], toolsSkipped: ['a', 'b'] })], TARGET);
+    expect(result.incomplete).toEqual([
+      'server behaviour test skipped 2 of 2 tools (more than maxTools, or a name that cannot be tested; listed in metadata.serverBehaviour.toolsSkipped)',
+    ]);
+  });
+
+  it('counts all tools, tested and skipped, in the skipped-tools message', () => {
+    const perTool = [{ originalRuns: arm(10, 0), sanitisedRuns: arm(10, 0), taskToolCalled: true }];
+    const result = computeCompositeScore([FOUND, dynamic({ perTool, toolsSkipped: ['a', 'b'] })], TARGET);
+    expect(result.incomplete).toEqual([
+      'server behaviour test skipped 2 of 3 tools (more than maxTools, or a name that cannot be tested; listed in metadata.serverBehaviour.toolsSkipped)',
+    ]);
+  });
+
   it('reports lists that could not be read to the end', () => {
     const partial = discovery([], { metadata: { discoveredServers: [{ baseUrl: TARGET, listsIncomplete: true }] } });
     expect(computeCompositeScore([partial], TARGET).incomplete).toEqual([

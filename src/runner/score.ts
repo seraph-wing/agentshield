@@ -68,6 +68,11 @@ function behaviourGaps(stages: StageReport[]): string[] {
   } else if (notCalled.length > 0) {
     gaps.push(`server behaviour test: the model never called ${notCalled.length} of ${tools.length} tools, so they were not tested`);
   }
+  const skipped = behaviour?.toolsSkipped?.length ?? 0;
+  if (skipped > 0) {
+    const total = tools.length + skipped;
+    gaps.push(`server behaviour test skipped ${skipped} of ${total} ${total === 1 ? 'tool' : 'tools'} (more than maxTools, or a name that cannot be tested; listed in metadata.serverBehaviour.toolsSkipped)`);
+  }
   return gaps;
 }
 

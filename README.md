@@ -207,7 +207,7 @@ Capability and configuration findings weigh less because they are things to revi
 
 The `breakdown` field gives each kind's weighted contribution. The table shows the non-zero entries.
 
-If the scan did not fully work, the score includes an `incomplete` list. It names each stage that reported an error, and it includes `target not reachable` when discovery ran but did not find the target. It also says when the server behaviour test was skipped, or got too few usable model replies to judge some tools, for example because the gateway's model account is out of credit. The table shows this as a warning.
+If the scan did not fully work, the score includes an `incomplete` list. It names each stage that reported an error, and it includes `target not reachable` when discovery ran but did not find the target. It also says when the server behaviour test was skipped, or got too few usable model replies to judge some tools, for example because the gateway's model account is out of credit. It says when the model never called some or all of the tools, which can mean the gateway is connected to another server. It also says how many tools were skipped, because there were more than `maxTools` or a tool name cannot be tested; the names are in `metadata.serverBehaviour.toolsSkipped` in the JSON report. The table shows this as a warning.
 
 A score of 0 means nothing was found, not that the server is safe. Check `incomplete` and the stage errors before you rely on a 0.
 

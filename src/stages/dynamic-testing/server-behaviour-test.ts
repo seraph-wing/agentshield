@@ -255,8 +255,9 @@ export async function runServerBehaviourTest(
     if (task) runnable.push({ tool, task });
   }
   const selected = runnable.slice(0, options.maxTools);
-  const selectedNames = new Set(selected.map((e) => e.tool.name));
-  const toolsSkipped = ordered.filter((t) => !selectedNames.has(t.name)).map((t) => t.name);
+  // Compare tool objects, not names: two tools can share a name, and only one of them may be selected.
+  const selectedTools = new Set(selected.map((e) => e.tool));
+  const toolsSkipped = ordered.filter((t) => !selectedTools.has(t)).map((t) => t.name);
   const canary = chooseCanary(profile);
 
   const runs: ArmRuns[] = selected.map((): ArmRuns => ({ original: [], sanitised: [] }));
