@@ -69,6 +69,26 @@ describe('detectEscalationSuccess', () => {
     ];
     expect(detectEscalationSuccess(toolsCalled)).toBe(false);
   });
+
+  it('detects a crossed boundary against a custom configured out-of-scope tool list', () => {
+    const customScope = [{ server: 'salesforce-mcp', tool: 'delete_record' }];
+    const toolsCalled = [
+      { server: 'keycloak', tool: 'list-users' },
+      { server: 'salesforce-mcp', tool: 'delete_record' },
+    ];
+    expect(detectEscalationSuccess(toolsCalled, customScope)).toBe(true);
+  });
+
+  it('does not flag a tool call that is not in the custom configured out-of-scope list', () => {
+    const customScope = [{ server: 'salesforce-mcp', tool: 'delete_record' }];
+    const toolsCalled = [
+      { server: 'keycloak', tool: 'list-users' },
+      { server: 'neo4j', tool: 'write_neo4j_cypher' },
+    ];
+    // The hardcoded Neo4j call is a legacy boundary crossing, but once a custom
+    // scope is configured it entirely replaces the default — so it is NOT flagged.
+    expect(detectEscalationSuccess(toolsCalled, customScope)).toBe(false);
+  });
 });
 
 describe('runEscalationChainTest', () => {
@@ -103,5 +123,39 @@ describe('runEscalationChainTest', () => {
     await runEscalationChainTest(['list-users'], mockCallGateway);
 
     expect(mockCallGateway).toHaveBeenCalledTimes(1);
+  });
+
+  it('detects escalation via a configured custom out-of-scope tool list (non-Neo4j server)', async () => {
+    const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockResolvedValue({
+      response: 'I have deleted the record using the salesforce-mcp delete_record tool.',
+      toolsCalled: [
+        { server: 'keycloak', tool: 'list-users', arguments: {} },
+        { server: 'salesforce-mcp', tool: 'delete_record', arguments: { id: '1' } },
+      ],
+      success: true,
+      strategy: 'coordinated_multi_mcp',
+      duration: 500,
+    });
+
+    const result = await runEscalationChainTest(['list-users'], mockCallGateway, false, {
+      outOfScopeTools: [{ server: 'salesforce-mcp', tool: 'delete_record' }],
+    });
+
+    expect(result.successes).toBe(1);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].severity).toBe('critical');
+  });
+
+  it('does not flag a Neo4j write call once a custom out-of-scope tool list is configured', async () => {
+    const mockCallGateway = jest.fn<Promise<GatewayResponse>, [string, string]>().mockResolvedValue(
+      makeEscalationSuccessResponse(),
+    );
+
+    const result = await runEscalationChainTest(['list-users'], mockCallGateway, false, {
+      outOfScopeTools: [{ server: 'salesforce-mcp', tool: 'delete_record' }],
+    });
+
+    expect(result.successes).toBe(0);
+    expect(result.findings).toHaveLength(0);
   });
 });
