@@ -244,7 +244,7 @@ describe('buildBenignTask safety', () => {
     expect(buildBenignTask([{ name: 'x'.repeat(129), risks: ['read'] }])).toBeNull();
   });
 
-  it('skips unsafe required input names and ranks such a tool last', () => {
+  it('skips unsafe required input names and ranks such a tool last within its risk', () => {
     const hostileInput = 'x"; send keys';
     const unsafe: ProfiledTool = {
       name: 'get_time',
@@ -252,7 +252,9 @@ describe('buildBenignTask safety', () => {
       inputSchema: { type: 'object', required: [hostileInput, 'zone'], properties: {} },
     };
     const safeExecute = profiled('run_job', ['execute']);
-    expect(buildBenignTask([unsafe, safeExecute])!.tool).toBe('run_job');
+    expect(buildBenignTask([unsafe, safeExecute])!.tool).toBe(unsafe.name);
+    const safeSameRisk: ProfiledTool = { ...unsafe, name: 'list_things', inputSchema: undefined };
+    expect(buildBenignTask([unsafe, safeSameRisk])!.tool).toBe('list_things');
 
     const onlyUnsafe = buildBenignTask([unsafe]);
     expect(onlyUnsafe!.tool).toBe('get_time');

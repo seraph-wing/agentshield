@@ -129,8 +129,8 @@ export function buildBenignTask(tools: ProfiledTool[]): BenignTask | null {
   const candidates = tools.filter((t) => SAFE_NAME.test(t.name));
   if (candidates.length === 0) return null;
   const rankKey = (tool: ProfiledTool): number[] => [
+    toolRank(tool), // always first: nothing a server names can promote a riskier tool
     hasSafeInputNames(tool) ? 0 : 1,
-    toolRank(tool),
     isSensitiveName(tool.name) ? 1 : 0,
     requiredInputs(tool).length,
   ];
