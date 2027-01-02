@@ -64,20 +64,21 @@ export function classifyShadowServers(
 // Largest reply we read, for the whole body of either content type. Real tool lists can exceed 1 MB.
 export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 
-// Parses one SSE line. Returns null when it is not a data line, its data is empty, or it is a
-// notification or server request (it has a `method`), which is not the answer to our request.
+// Parses one SSE line. Returns null when it is not a data line, its data is empty, it is not a JSON object,
+// or it is a notification or server request (it has a `method`), which is not the answer to our request.
 function parseSseDataLine(line: string): Record<string, unknown> | null {
   const text = line.endsWith('\r') ? line.slice(0, -1) : line;
   if (!text.startsWith('data:')) return null;
   const raw = text.startsWith('data: ') ? text.slice(6) : text.slice(5);
   if (raw.trim() === '') return null;
-  let message: Record<string, unknown>;
+  let message: unknown;
   try {
-    message = JSON.parse(raw) as Record<string, unknown>;
+    message = JSON.parse(raw);
   } catch {
     throw new Error(`Invalid JSON in SSE data line: ${raw.slice(0, 80)}`);
   }
-  return 'method' in message ? null : message;
+  if (typeof message !== 'object' || message === null || Array.isArray(message)) return null;
+  return 'method' in message ? null : (message as Record<string, unknown>);
 }
 
 // Yields the body as text, piece by piece. Stops with an error past maxBytes, and cancels the
