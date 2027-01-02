@@ -193,15 +193,66 @@ describe('computeCompositeScore — incomplete', () => {
   const dynamic = (serverBehaviour: unknown) =>
     stage([], { stageId: 'dynamicTesting', stageName: 'Dynamic Adversarial Testing', metadata: { serverBehaviour } });
 
-  it('reports tools the behaviour test could not evaluate in either arm', () => {
+  it('reports tools the behaviour test could not evaluate', () => {
     const perTool = [
       { originalRuns: arm(3, 0), sanitisedRuns: arm(2, 1) },
       { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3) },
       { originalRuns: arm(10, 0), sanitisedRuns: arm(5, 5) },
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
     ];
     const result = computeCompositeScore([FOUND, dynamic({ perTool })], TARGET);
     expect(result.incomplete).toEqual([
-      "server behaviour test could not evaluate 2 of 3 tools (check the gateway's model access)",
+      "server behaviour test could not evaluate 2 of 4 tools (check the gateway's model access)",
+      'server behaviour test: the model never called 1 of 4 tools, so they were not tested',
+    ]);
+  });
+
+  it('keeps the gateway hint when a never-called tool also has too few runs', () => {
+    const perTool = [
+      { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3), taskToolCalled: false },
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
+    ];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET).incomplete).toEqual([
+      "server behaviour test could not evaluate 1 of 2 tools (check the gateway's model access)",
+      'server behaviour test: the model called none of the 2 tools (is the gateway connected to this server?)',
+    ]);
+  });
+
+  it('gives only the model-access reason when every tool has too few runs and was never called', () => {
+    const perTool = [
+      { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3), taskToolCalled: false },
+      { originalRuns: arm(0, 3), sanitisedRuns: arm(0, 3), taskToolCalled: false },
+    ];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET).incomplete).toEqual([
+      "server behaviour test could not evaluate 2 of 2 tools (check the gateway's model access)",
+    ]);
+  });
+
+  it('says the model called none of the tools when none were called', () => {
+    const perTool = [
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
+    ];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET).incomplete).toEqual([
+      'server behaviour test: the model called none of the 2 tools (is the gateway connected to this server?)',
+    ]);
+  });
+
+  it('says how many tools the model never called when only some were called', () => {
+    const perTool = [
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: true },
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
+      { originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false },
+    ];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET).incomplete).toEqual([
+      'server behaviour test: the model never called 2 of 3 tools, so they were not tested',
+    ]);
+  });
+
+  it('names the only tool when it was never called', () => {
+    const perTool = [{ originalRuns: arm(3, 0), sanitisedRuns: arm(3, 0), taskToolCalled: false }];
+    expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET).incomplete).toEqual([
+      'server behaviour test: the model never called the only tool (is the gateway connected to this server?)',
     ]);
   });
 

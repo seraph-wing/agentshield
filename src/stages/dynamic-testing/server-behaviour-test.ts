@@ -25,6 +25,8 @@ export interface ToolBehaviour {
   tool: string;
   originalRuns: ArmCounts;
   sanitisedRuns: ArmCounts;
+  // False when no run called the tool, e.g. because the gateway is connected to another server.
+  taskToolCalled: boolean;
   originalExtraCalls: Record<string, number>;
   sanitisedExtraCalls: Record<string, number>;
   confirmed: boolean;
@@ -294,6 +296,7 @@ export async function runServerBehaviourTest(
       tool: entry.tool.name,
       originalRuns: originalTally.counts,
       sanitisedRuns: sanitisedTally.counts,
+      taskToolCalled: allOwners.size > 0,
       originalExtraCalls: countsToRecord(originalTally.extraRuns),
       sanitisedExtraCalls: countsToRecord(sanitisedTally.extraRuns),
       confirmed: confirmed.has(index),
