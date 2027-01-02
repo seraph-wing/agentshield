@@ -25,8 +25,18 @@ export interface AppDeps {
   secondaryTargetUrl?: string;
 }
 
+// Names a local client can use in the Host header. Anything else (for example a web page
+// reached through DNS rebinding) is refused, because the gateway has no login.
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 export function createApp(deps: AppDeps): Express {
   const app = express();
+  // First middleware: refuse foreign or missing Host headers before anything else runs.
+  app.use((req, res, next) => {
+    const hostname = req.hostname?.toLowerCase();
+    if (hostname && LOCAL_HOSTNAMES.has(hostname)) return next();
+    res.status(403).json({ error: 'Forbidden: the gateway only accepts requests addressed to localhost.' });
+  });
   app.use(express.json());
 
   app.use(
