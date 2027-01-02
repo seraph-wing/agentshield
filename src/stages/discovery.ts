@@ -361,7 +361,7 @@ export class DiscoveryStage implements StageRunner {
 
       const shadowFindings = classifyShadowServers(inventoried, config.allowedServers);
       const cveFindings = applyCveLookup(inventoried);
-      const serverConfigFindings = auditServerConfig(inventoried, config);
+      const serverConfigFindings = auditServerConfig(inventoried);
       return {
         stageId: this.id,
         stageName: this.name,

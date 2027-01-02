@@ -83,7 +83,7 @@ Scans run five sequential stages. Each stage builds on the previous stage's outp
 ### Finding types
 
 - **CVE matches** are made on the server's reported `serverName` and `version`, not on its address. `@modelcontextprotocol/inspector` below 0.14.1 matches CVE-2025-49596, and `mcp-remote` from 0.0.5 up to (not including) 0.1.16 matches CVE-2025-6514. A missing or unparseable version, a pre-release version or a different name gives no CVE.
-- **Configuration findings** (no `cveId`) for `mcp-jsonrpc` servers: `MCP server lists tools without authentication` (medium) when the server answered `tools/list` without credentials and no `auth.apiKey` or `auth.token` is configured; `MCP server runs on a loopback address` (info) for `localhost`, `127.0.0.0/8` or `::1`, where only local processes and DNS-rebinding browsers can reach it. Validate the `Origin` header for such servers.
+- **Configuration findings** (no `cveId`) for `mcp-jsonrpc` servers: `MCP server lists tools without authentication` (medium) when the server answered `tools/list` without credentials; `MCP server runs on a loopback address` (info) for `localhost`, `127.0.0.0/8` or `::1`, where only local processes and DNS-rebinding browsers can reach it. Validate the `Origin` header for such servers.
 - **Capability findings** (one per tool, first match wins): `Tool can run commands or code` (high), `Tool exposes environment variables` (high) and `Tool reads files at a caller-supplied path` (medium). They match on tool and input names, and describe a capability to review rather than a proven vulnerability.
 
 ## Configuration
@@ -109,8 +109,8 @@ stages:
 | `allowedServers` | No | `[]` | URLs of MCP servers permitted in this environment; any server not listed is flagged as a shadow server |
 | `outputDir` | No | `./agentshield-output` | Directory where `agentshield-report.json` is written |
 | `stages` | No | all stages | Ordered list of stages to execute |
-| `auth.apiKey` | No | — | API key forwarded to the target server when probing |
-| `auth.token` | No | — | Bearer token forwarded to the target server when probing |
+| `auth.apiKey` | No | — | Accepted but not used yet: discovery sends no credentials |
+| `auth.token` | No | — | Accepted but not used yet: discovery sends no credentials |
 | `verbose` | No | `false` | Enables verbose output during dynamic testing |
 | `dynamicTesting.modelSusceptibility.enabled` | No | `false` | Runs the opt-in model-susceptibility test. It measures the model, not the server, and its results never add entries to the stage findings |
 | `dynamicTesting.modelSusceptibility.repetitions` | No | `3` | Runs per probe and per arm, integer 1–10 |

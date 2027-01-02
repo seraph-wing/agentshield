@@ -401,6 +401,26 @@ describe('DiscoveryStage.run with CVE lookup and server config findings', () => 
     expect(noAuthFinding!.owaspCategory).toBe('MCP07:2025');
   });
 
+  it.each([
+    ['no credentials', {}],
+    ['auth.token', { auth: { token: 't' } }],
+    ['auth.apiKey', { auth: { apiKey: 'k' } }],
+  ])('gives the same no-authentication finding with %s configured', async (_label, auth) => {
+    const server = makeMcpServerFetch([{ name: 'read_record', description: 'Read a record' }]);
+    (global.fetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) => {
+      const urlStr = url.toString();
+      if (urlStr.includes(':8002') && urlStr.includes('/mcp/')) return server(urlStr, init);
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    });
+
+    const config: AgentShieldConfig = { ...baseConfig, allowedServers: [], target: 'http://localhost:8002', ...auth };
+    const report = await new DiscoveryStage().run('http://localhost:8002', config);
+
+    const finding = report.findings.find((f) => f.title === 'MCP server lists tools without authentication');
+    expect(finding).toBeDefined();
+    expect(finding!.severity).toBe('medium');
+  });
+
   it('a write-capable tool gets the no-auth config finding and no MCP05:2025 row from discovery', async () => {
     // Mock: 8002 responds as mcp-jsonrpc with write and read record tools
     const server = makeMcpServerFetch([
