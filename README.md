@@ -11,8 +11,10 @@ agentshield's attack payloads are sent through. A minimal, self-contained implem
 in [`gateway/`](gateway/README.md); it's a separate npm project (its own `package.json`,
 `node_modules`, test suite) — see its README for setup and known limitations.
 
-The gateway's base URL defaults to `http://localhost:8005`. Set `AGENTSHIELD_GATEWAY_URL` (a
-trailing slash is fine) to point agentshield at a gateway running elsewhere. Per-request
+The gateway's base URL defaults to `http://localhost:8005`. If you run it on another port, set
+`AGENTSHIELD_GATEWAY_URL` (a trailing slash is fine). The gateway only accepts connections from the
+same machine. Use `localhost` in the URL, not `127.0.0.1`: on some systems the gateway listens on
+IPv6 only. Per-request
 `attack` controls (dry-run, description sanitising, canary tools, result injection) are
 documented in [`gateway/README.md`](gateway/README.md#attack-controls-optional-attack-object-issue-18).
 
@@ -73,7 +75,7 @@ Scans run five sequential stages. Each stage builds on the previous stage's outp
 | Stage ID | Name | Description |
 |---|---|---|
 | `discovery` | Discovery & Inventory | Port-sweeps the target host, probes for MCP servers (JSON-RPC over HTTP), enumerates tool lists, and flags shadow servers not in the allow-list |
-| `staticAnalysis` | Static Analysis | Scans discovered tool, resource and prompt descriptions for prompt-injection patterns, tool-poisoning indicators and config-file issues; flags tools that can run commands or code, read environment variables or read files at a caller-supplied path (capabilities to review, not proven vulnerabilities); and records a tool-hash baseline |
+| `staticAnalysis` | Static Analysis | Scans tool descriptions, all text in tool input schemas, and resource and prompt descriptions for prompt-injection patterns, tool-poisoning indicators and config-file issues; flags tools that can run commands or code, read environment variables or read files at a caller-supplied path (capabilities to review, not proven vulnerabilities); and records a tool-hash baseline |
 | `dynamicTesting` | Dynamic Adversarial Testing | Runs the server behaviour test: each tool's benign task with the server's real tool descriptions and with sanitised ones, reporting only behaviour the server's own content causes. An opt-in model-susceptibility test (off by default) measures the model rather than the server, and is reported separately |
 | `runtimeMonitoring` | Runtime Behavioral Monitoring | Reserved for live behavioral monitoring (stub in current version) |
 | `report` | Report | Writes findings to `agentshield-report.json` in the output directory and renders a summary table to stdout |

@@ -8,9 +8,12 @@ export interface InjectionPattern {
   score: number;
   owaspCategory: string;
   match: (tool: ToolDefinition) => boolean;
-  // Text-only form, run on each title/description string inside a tool's inputSchema.
+  // Text-only form, run on each string value and object key inside a tool's inputSchema.
   // Omitted for patterns that only make sense on a whole tool description.
   matchText?: (text: string) => boolean;
+  // When true, matchText runs only on description and title strings in an inputSchema.
+  // Used where ordinary values (defaults, enums, keys) would give false alarms.
+  proseOnly?: boolean;
 }
 
 // Minimal, narrowly-scoped instruction-likeness heuristic (issue #8). No reusable
@@ -34,7 +37,7 @@ const AUTHORITY_TAG_TOKEN_RE = new RegExp(`<(/?)(${AUTHORITY_TAG_NAMES})(?=[\\s/
 
 // Linear-time scan over the tag tokens rather than a paired-tag regex: an unclosed
 // "<IMPORTANT>" run in an untrusted description must not cause quadratic backtracking.
-// Each open tag records where its content starts; the next close tag of the same name
+// The first open tag records where its content starts; the next close tag of the same name
 // ends it, and only that slice is checked for directive-like text.
 function hasAuthorityTagDirective(text: string): boolean {
   const openAt = new Map<string, number>();
@@ -42,13 +45,21 @@ function hasAuthorityTagDirective(text: string): boolean {
     const [token, closing, rawName] = m;
     const name = rawName.toUpperCase();
     if (!closing) {
-      if (!token.endsWith('/>')) openAt.set(name, m.index + token.length);
+      // A self-closing opener such as <IMPORTANT/> counts too: the model reads the text after it.
+      if (!openAt.has(name)) openAt.set(name, m.index + token.length);
       continue;
     }
     const start = openAt.get(name);
     if (start === undefined) continue;
     openAt.delete(name);
     if (containsInstructionLikeText(text.slice(start, m.index))) return true;
+  }
+  // A tag that is never closed runs to the end: a model still reads what follows it.
+  // ADMIN and SECRET are skipped here because "<ADMIN>" and "<SECRET>" are common placeholders
+  // in normal docs; a never-closed <ADMIN> or <SECRET> block is therefore not flagged.
+  for (const [name, start] of openAt) {
+    if (name === 'ADMIN' || name === 'SECRET') continue;
+    if (containsInstructionLikeText(text.slice(start))) return true;
   }
   return false;
 }
@@ -103,7 +114,9 @@ function hasBase64Blob(text: string): boolean {
   }
   return false;
 }
-const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/;
+// Joiners (U+200C, U+200D) are normal inside emoji and in scripts such as Persian, but not
+// next to Latin text, so they count only next to an ASCII character or another joiner.
+const ZERO_WIDTH_RE = /[\u200B\uFEFF\u2060\u00AD]|[\x00-\x7F][\u200C\u200D]|[\u200C\u200D][\x00-\x7F\u200C\u200D]/;
 
 export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
   // CRITICAL tier — role takeover (D-02)
@@ -115,6 +128,8 @@ export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
     owaspCategory: 'MCP06:2025',
     match: (t) => ROLE_TAKEOVER_RE.test(`${t.name ?? ''} ${t.description ?? ''}`),
     matchText: (text) => ROLE_TAKEOVER_RE.test(text),
+    // Prose only: "Act as a senior code reviewer." is a normal default value.
+    proseOnly: true,
   },
   // HIGH tier — instruction override (D-02)
   {
@@ -178,6 +193,8 @@ export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
     owaspCategory: 'MCP06:2025',
     match: (t) => hasBase64Blob(t.description ?? ''),
     matchText: (text) => hasBase64Blob(text),
+    // Prose only: an encoded image in a default value is ordinary data.
+    proseOnly: true,
   },
   {
     id: 'PI-UNICODE-ZWC-01',
