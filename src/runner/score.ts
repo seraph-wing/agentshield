@@ -66,10 +66,11 @@ function incompleteReasons(stages: StageReport[], targetBase: string | undefined
   const discovery = stages.find((s) => s.stageId === 'discovery');
   const servers = discovery && !discovery.error ? discovery.metadata?.['discoveredServers'] : undefined;
   if (targetBase !== undefined && Array.isArray(servers)) {
-    const found = servers.some(
-      (s: { baseUrl?: unknown }) => typeof s?.baseUrl === 'string' && isSameServer(s.baseUrl, targetBase),
+    const found = servers.find(
+      (s: { baseUrl?: unknown; listsIncomplete?: boolean }) => typeof s?.baseUrl === 'string' && isSameServer(s.baseUrl, targetBase),
     );
     if (!found) reasons.push('target not reachable');
+    if (found?.listsIncomplete) reasons.push('the server\'s tool, resource or prompt list could not be read to the end');
   }
   return [...reasons, ...behaviourGaps(stages)];
 }

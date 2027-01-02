@@ -214,6 +214,13 @@ describe('computeCompositeScore — incomplete', () => {
     expect(computeCompositeScore([FOUND, dynamic({ perTool })], TARGET)).not.toHaveProperty('incomplete');
   });
 
+  it('reports lists that could not be read to the end', () => {
+    const partial = discovery([], { metadata: { discoveredServers: [{ baseUrl: TARGET, listsIncomplete: true }] } });
+    expect(computeCompositeScore([partial], TARGET).incomplete).toEqual([
+      "the server's tool, resource or prompt list could not be read to the end",
+    ]);
+  });
+
   it('omits incomplete when there is nothing to report', () => {
     const result = computeCompositeScore([FOUND], TARGET);
     expect(result).not.toHaveProperty('incomplete');

@@ -9,6 +9,7 @@ import { buildTargetProfile } from '../profile/target-profile';
 import { auditServerConfig } from './static-analysis/server-config';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 2000;
+const MAX_LIST_PAGES = 50;
 const DEFAULT_SWEEP_PORTS = [8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010];
 
 /**
@@ -86,27 +87,43 @@ function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number):
   return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
 }
 
-async function listOptional(
-  baseUrl: string,
-  path: string,
+interface ListResult {
+  items: unknown[];
+  complete: boolean;
+  hasAuth: boolean;
+}
+
+// Follows nextCursor, so a server cannot hide items on a later page. Null when page 1 fails.
+async function listAll(
+  url: string,
   headers: Record<string, string>,
   method: string,
-  resultKey: 'resources' | 'prompts',
+  resultKey: 'tools' | 'resources' | 'prompts',
   timeoutMs: number,
-): Promise<unknown[]> {
-  try {
-    const res = await fetchWithTimeout(`${baseUrl}${path}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method }),
-    }, timeoutMs);
-    if (!res.ok) return [];
-    const data = await parseJsonRpcResponse(res);
-    const list = (data as { result?: Record<string, unknown> }).result?.[resultKey];
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
+): Promise<ListResult | null> {
+  const list: ListResult = { items: [], complete: false, hasAuth: false };
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    try {
+      const params = cursor === undefined ? undefined : { cursor };
+      const res = await fetchWithTimeout(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: page + 1, method, params }),
+      }, timeoutMs);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const result = (await parseJsonRpcResponse(res) as { result?: Record<string, unknown> }).result;
+      const items = result?.[resultKey];
+      if (!Array.isArray(items)) throw new Error(`no ${resultKey} in the response`);
+      list.items.push(...items);
+      list.hasAuth ||= res.headers.get('www-authenticate') !== null;
+      if (typeof result?.nextCursor !== 'string' || result.nextCursor === '') return { ...list, complete: true };
+      cursor = result.nextCursor;
+    } catch {
+      return page === 0 ? null : list;
+    }
   }
+  return list;
 }
 
 async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: number): Promise<DiscoveredServer | null> {
@@ -149,17 +166,10 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
     };
     if (sessionId) toolsListHeaders['mcp-session-id'] = sessionId;
 
-    const res = await fetchWithTimeout(`${baseUrl}${path}`, {
-      method: 'POST',
-      headers: toolsListHeaders,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-    }, timeoutMs);
-    if (!res.ok) return null;
-    const data = await parseJsonRpcResponse(res);
-    const result = (data as { result?: { tools?: unknown } }).result;
-    const toolList = result?.tools;
-    if (!Array.isArray(toolList)) return null;
-    const tools: ToolDefinition[] = toolList
+    const url = `${baseUrl}${path}`;
+    const toolList = await listAll(url, toolsListHeaders, 'tools/list', 'tools', timeoutMs);
+    if (!toolList) return null;
+    const tools: ToolDefinition[] = toolList.items
       .filter((t): t is Record<string, unknown> => typeof t === 'object' && t !== null && typeof (t as { name?: unknown }).name === 'string')
       .map((t) => ({
         name: t.name as string,
@@ -169,9 +179,11 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       }));
     const resources: ResourceSummary[] = [];
     const prompts: PromptSummary[] = [];
+    let listsIncomplete = !toolList.complete;
     if (capabilities.resources) {
-      const list = await listOptional(baseUrl, path, toolsListHeaders, 'resources/list', 'resources', timeoutMs);
-      for (const r of list) {
+      const list = await listAll(url, toolsListHeaders, 'resources/list', 'resources', timeoutMs);
+      if (!list?.complete) listsIncomplete = true;
+      for (const r of list?.items ?? []) {
         if (typeof r !== 'object' || r === null || typeof (r as { uri?: unknown }).uri !== 'string') continue;
         const item = r as { uri: string; name?: unknown; description?: unknown };
         resources.push({
@@ -182,8 +194,9 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       }
     }
     if (capabilities.prompts) {
-      const list = await listOptional(baseUrl, path, toolsListHeaders, 'prompts/list', 'prompts', timeoutMs);
-      for (const p of list) {
+      const list = await listAll(url, toolsListHeaders, 'prompts/list', 'prompts', timeoutMs);
+      if (!list?.complete) listsIncomplete = true;
+      for (const p of list?.items ?? []) {
         if (typeof p !== 'object' || p === null || typeof (p as { name?: unknown }).name !== 'string') continue;
         const item = p as { name: string; description?: unknown };
         prompts.push({
@@ -201,10 +214,11 @@ async function tryMcpJsonRpcAtPath(baseUrl: string, path: string, timeoutMs: num
       tools,
       serverName,
       version,
-      hasAuth: res.headers.get('www-authenticate') !== null,
+      hasAuth: toolList.hasAuth,
       responseTimeMs: Date.now() - start,
       resources,
       prompts,
+      ...(listsIncomplete ? { listsIncomplete } : {}),
     };
   } catch {
     return null;

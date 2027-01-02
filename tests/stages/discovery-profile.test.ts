@@ -172,6 +172,32 @@ describe('probeMcpServer (hostile lists, over real HTTP)', () => {
     server.close();
   });
 
+  const page = (name: string, nextCursor?: string) => JSON.stringify({ result: { tools: [{ name }], nextCursor } });
+
+  it('reads tools on later pages', async () => {
+    const url = await start((cursor, res) => res.end(cursor ? page('second') : page('first', 'p2')));
+    const found = await probeMcpServer(url, 2000);
+    expect(found!.tools.map((t) => t.name)).toEqual(['first', 'second']);
+    expect(found!.listsIncomplete).toBeUndefined();
+  });
+
+  it('stops at the page limit, and marks the lists incomplete', async () => {
+    const url = await start((_cursor, res) => res.end(page('again', 'more')));
+    const found = await probeMcpServer(url, 2000);
+    expect(found!.tools).toHaveLength(50);
+    expect(found!.listsIncomplete).toBe(true);
+  });
+
+  it('keeps page 1 and marks the lists incomplete when a later page fails', async () => {
+    const url = await start((cursor, res) => {
+      if (cursor) res.statusCode = 500;
+      res.end(cursor ? '' : page('first', 'p2'));
+    });
+    const found = await probeMcpServer(url, 2000);
+    expect(found!.tools.map((t) => t.name)).toEqual(['first']);
+    expect(found!.listsIncomplete).toBe(true);
+  });
+
   it('gives up on a body that never ends', async () => {
     const url = await start((_cursor, res) => {
       res.setHeader('content-type', 'text/event-stream');

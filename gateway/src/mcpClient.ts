@@ -70,12 +70,19 @@ export class McpClientManager {
     if (this.toolsCache) return this.toolsCache;
     await this.ensureConnected();
     if (!this.client) throw new McpClientError('MCP client not connected');
-    const result = await this.client.listTools();
-    const tools: McpToolSummary[] = (result.tools ?? []).map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
-    }));
+    const tools: McpToolSummary[] = [];
+    let cursor: string | undefined;
+    // Same page limit as agentshield's discovery.
+    for (let page = 0; page < 50; page++) {
+      const result = await this.client.listTools(cursor === undefined ? undefined : { cursor });
+      tools.push(...(result.tools ?? []).map((t) => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
+      })));
+      cursor = result.nextCursor;
+      if (!cursor) break;
+    }
     this.toolsCache = tools;
     return tools;
   }

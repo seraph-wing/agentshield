@@ -34,4 +34,6 @@ export interface DiscoveredServer {
   responseTimeMs: number;
   resources?: ResourceSummary[];
   prompts?: PromptSummary[];
+  // True when a later page of a list failed or the page limit was hit.
+  listsIncomplete?: boolean;
 }
