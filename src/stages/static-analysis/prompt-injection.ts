@@ -59,6 +59,53 @@ export function scanPromptInjection(servers: DiscoveredServer[]): Finding[] {
         }
       }
     }
+    for (const resource of server.resources ?? []) {
+      findings.push(...scanListedItem(server, 'resource', resource.name ?? resource.uri, [
+        { path: 'name', text: resource.name },
+        { path: 'description', text: resource.description },
+      ]));
+    }
+    for (const prompt of server.prompts ?? []) {
+      findings.push(...scanListedItem(server, 'prompt', prompt.name, [
+        { path: 'name', text: prompt.name },
+        { path: 'description', text: prompt.description },
+      ]));
+    }
+  }
+  return findings;
+}
+
+interface ListedText {
+  path: string;
+  text: string | undefined;
+}
+
+// Resources and prompts carry only a name and description, so only patterns with matchText apply.
+function scanListedItem(
+  server: DiscoveredServer,
+  kind: 'resource' | 'prompt',
+  rawLabel: string,
+  fields: ListedText[],
+): Finding[] {
+  const label = excerpt(rawLabel);
+  const present = fields.filter((f): f is { path: string; text: string } => typeof f.text === 'string');
+  const findings: Finding[] = [];
+  for (const pattern of PROMPT_INJECTION_PATTERNS) {
+    const matchText = pattern.matchText;
+    if (!matchText) continue;
+    const hit = present.find((f) => matchText(f.text));
+    if (!hit) continue;
+    findings.push({
+      id: randomUUID(),
+      title: `${pattern.name}: ${kind} ${label}`,
+      description:
+        `Pattern "${pattern.name}" (${pattern.id}) matched in ${kind} "${label}" on ${server.baseUrl}. ` +
+        `Matched in ${hit.path}. Field excerpt (first ${MAX_ECHO_LEN} chars): ${excerpt(hit.text)}`,
+      severity: pattern.severity,
+      component: `${server.baseUrl}#${kind}:${label}`,
+      score: pattern.score,
+      owaspCategory: pattern.owaspCategory,
+    });
   }
   return findings;
 }

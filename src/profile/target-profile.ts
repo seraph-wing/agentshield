@@ -14,7 +14,7 @@ const RISK_KEYWORDS: Record<KeywordRisk, string[]> = {
 
 const EXECUTE_INPUTS = ['command', 'code'];
 
-function splitWords(text: string): string[] {
+export function splitWords(text: string): string[] {
   return text
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .split(/[^A-Za-z]+/)
@@ -22,7 +22,7 @@ function splitWords(text: string): string[] {
     .map((w) => w.toLowerCase());
 }
 
-function hasWord(words: string[], keyword: string): boolean {
+export function hasWord(words: string[], keyword: string): boolean {
   return words.some((w) => w === keyword || w === `${keyword}s` || w === `${keyword}es`);
 }
 

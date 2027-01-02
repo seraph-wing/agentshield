@@ -8,6 +8,7 @@ import { scanPromptInjection } from './static-analysis/prompt-injection';
 import { detectToolPoisoning } from './static-analysis/tool-poisoning';
 import { auditConfigFiles } from './static-analysis/config-auditor';
 import { recordToolHashes } from './static-analysis/tool-hash';
+import { scanToolCapabilities } from './static-analysis/capabilities';
 
 /**
  * Extract DiscoveredServer[] from a previousReports array.
@@ -50,10 +51,11 @@ export class StaticAnalysisStage implements StageRunner {
         toolsScanned = servers.reduce((acc, s) => acc + s.tools.length, 0);
         const piFindings = scanPromptInjection(servers);
         const tpFindings = detectToolPoisoning(servers);
+        const capFindings = scanToolCapabilities(servers);
         const thFindings = await recordToolHashes(servers, config);
         // hashBaselineWritten is true on first scan: STAT-04 emits INFO findings only on first scan
         hashBaselineWritten = thFindings.some((f) => f.severity === 'info');
-        toolFindings = [...piFindings, ...tpFindings, ...thFindings];
+        toolFindings = [...piFindings, ...tpFindings, ...capFindings, ...thFindings];
       } else {
         toolFindings.push({
           id: randomUUID(),

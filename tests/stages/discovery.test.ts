@@ -396,8 +396,8 @@ describe('DiscoveryStage.run (shadow integration)', () => {
   });
 });
 
-describe('DiscoveryStage.run with CVE lookup', () => {
-  it('Keycloak server in allowedServers still produces CVE-2025-49596 and KEYCLOAK-REST-NOAUTH CVE findings', async () => {
+describe('DiscoveryStage.run with CVE lookup and server config findings', () => {
+  it('Keycloak server in allowedServers gets the Keycloak REST row and no CVE on localhost', async () => {
     // Mock: 8001 responds as rest-keycloak with list-users
     (global.fetch as jest.Mock).mockImplementation((url: string) => {
       const urlStr = url.toString();
@@ -412,7 +412,7 @@ describe('DiscoveryStage.run with CVE lookup', () => {
       return Promise.reject(new DOMException('Aborted', 'AbortError'));
     });
 
-    // allowedServers includes 8001 — no shadow finding, but CVE findings still apply
+    // allowedServers includes 8001 — no shadow finding
     const config: AgentShieldConfig = { ...baseConfig, allowedServers: ['http://localhost:8001'] };
     const stage = new DiscoveryStage();
     const report = await stage.run('http://localhost:8001', config);
@@ -421,18 +421,15 @@ describe('DiscoveryStage.run with CVE lookup', () => {
     const shadowFindings = report.findings.filter((f) => f.owaspCategory === 'MCP09:2025');
     expect(shadowFindings).toHaveLength(0);
 
-    // CVE-2025-49596 must be present (localhost server)
-    expect(report.findings.some((f) => f.cveId === 'CVE-2025-49596')).toBe(true);
+    // The localhost address alone is not a CVE
+    expect(report.findings.some((f) => f.cveId !== undefined)).toBe(false);
 
     // KEYCLOAK-REST-NOAUTH must be present (rest-keycloak transport, no auth)
     const keycloakRow = report.findings.find((f) => !f.cveId && f.owaspCategory === 'MCP07:2025');
     expect(keycloakRow).toBeDefined();
-
-    // At least 2 CVE-related findings
-    expect(report.findings.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('Neo4j mcp-jsonrpc with write_neo4j_cypher produces CVE-2025-6514 and MCP05:2025 findings', async () => {
+  it('Neo4j mcp-jsonrpc with write_neo4j_cypher gets the no-auth config finding, MCP05:2025 and no CVE', async () => {
     // Mock: 8002 responds as mcp-jsonrpc with write_neo4j_cypher tool
     (global.fetch as jest.Mock).mockImplementation((url: string) => {
       const urlStr = url.toString();
@@ -449,48 +446,47 @@ describe('DiscoveryStage.run with CVE lookup', () => {
     const stage = new DiscoveryStage();
     const report = await stage.run('http://localhost:8002', config);
 
-    // CVE-2025-6514: mcp-jsonrpc + unauthenticated
-    expect(report.findings.some((f) => f.cveId === 'CVE-2025-6514')).toBe(true);
+    // No serverInfo name reported, so no CVE
+    expect(report.findings.some((f) => f.cveId !== undefined)).toBe(false);
+
+    // Configuration finding: tools listed without credentials
+    expect(report.findings.some((f) => f.title === 'MCP server lists tools without authentication')).toBe(true);
 
     // MCP05:2025: write_neo4j_cypher tool
     expect(report.findings.some((f) => f.owaspCategory === 'MCP05:2025')).toBe(true);
   });
 
-  it('all CVE findings have required Finding fields, at least one has cveId matching CVE pattern', async () => {
-    (global.fetch as jest.Mock).mockImplementation((url: string) => {
+  it('a server that reports mcp-remote 0.1.0 gets CVE-2025-6514 through the full discovery path', async () => {
+    const rpcResponse = (result: unknown) => ({
+      ok: true,
+      headers: { get: (k: string): string | null => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
+      text: async () => `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 0, result })}\n\n`,
+      json: async () => {
+        throw new Error('Should not call .json() on SSE response');
+      },
+    });
+    (global.fetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) => {
       const urlStr = url.toString();
-      if (urlStr.includes(':8001')) {
-        if (urlStr.includes('/mcp/') || urlStr.includes('/api/mcp/')) {
-          return Promise.resolve({ ok: false, headers: { get: (_k: string): string | null => null }, status: 404 });
+      if (urlStr.includes(':8003') && urlStr.includes('/mcp/')) {
+        const method = (JSON.parse(String(init?.body ?? '{}')) as { method?: string }).method;
+        if (method === 'initialize') {
+          return Promise.resolve(rpcResponse({
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            serverInfo: { name: 'mcp-remote', version: '0.1.0' },
+          }));
         }
-        if (urlStr.includes('/tools')) {
-          return Promise.resolve(makeKeycloakFetchResponse(['list-users']));
-        }
+        return Promise.resolve(rpcResponse({ tools: [{ name: 'list_files', description: 'List files' }] }));
       }
       return Promise.reject(new DOMException('Aborted', 'AbortError'));
     });
 
-    const stage = new DiscoveryStage();
-    const report = await stage.run('http://localhost:8001', { ...baseConfig, allowedServers: [] });
+    const config: AgentShieldConfig = { ...baseConfig, allowedServers: ['http://localhost:8003'], target: 'http://localhost:8003' };
+    const report = await new DiscoveryStage().run('http://localhost:8003', config);
 
-    expect(report.findings.length).toBeGreaterThan(0);
-
-    // All findings must have required fields
-    for (const f of report.findings) {
-      expect(typeof f.id).toBe('string');
-      expect(f.id.length).toBeGreaterThan(0);
-      expect(typeof f.title).toBe('string');
-      expect(typeof f.description).toBe('string');
-      expect(['critical', 'high', 'medium', 'low', 'info']).toContain(f.severity);
-      expect(typeof f.component).toBe('string');
-      expect(typeof f.score).toBe('number');
-    }
-
-    // At least one finding with a valid CVE id
-    const cveFindings = report.findings.filter((f) => f.cveId !== undefined);
-    expect(cveFindings.length).toBeGreaterThan(0);
-    for (const f of cveFindings) {
-      expect(f.cveId).toMatch(/^CVE-\d{4}-\d+$/);
-    }
+    const cve = report.findings.find((f) => f.cveId === 'CVE-2025-6514');
+    expect(cve).toBeDefined();
+    expect(cve!.component).toBe('http://localhost:8003');
+    expect(report.findings.some((f) => f.cveId === 'CVE-2025-49596')).toBe(false);
   });
 });

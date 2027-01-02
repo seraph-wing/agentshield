@@ -6,6 +6,7 @@ import { DiscoveredServer, PromptSummary, ResourceSummary, ToolDefinition } from
 import { Finding, SeverityLevel } from '../types/findings';
 import { applyCveLookup } from '../data/cve-lookup';
 import { buildTargetProfile } from '../profile/target-profile';
+import { auditServerConfig } from './static-analysis/server-config';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 2000;
 const DEFAULT_SWEEP_PORTS = [8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010];
@@ -332,10 +333,11 @@ export class DiscoveryStage implements StageRunner {
 
       const shadowFindings = classifyShadowServers(inventoried, config.allowedServers);
       const cveFindings = applyCveLookup(inventoried);
+      const serverConfigFindings = auditServerConfig(inventoried, config);
       return {
         stageId: this.id,
         stageName: this.name,
-        findings: [...targetUnreachableFindings, ...shadowFindings, ...cveFindings],
+        findings: [...targetUnreachableFindings, ...shadowFindings, ...cveFindings, ...serverConfigFindings],
         duration: Date.now() - start,
         error: null,
         metadata: {

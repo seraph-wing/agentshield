@@ -189,3 +189,17 @@ describe("StaticAnalysisStage.run — error containment", () => {
     expect(report.findings.length).toBe(0);
   });
 });
+
+describe('StaticAnalysisStage.run — capability findings', () => {
+  it('reports high-risk tool capabilities from discovered servers', async () => {
+    const server = makeServer('http://server-cap.example.com:8001', [
+      { name: 'run_command', description: 'Run a command' },
+    ]);
+    const stage = new StaticAnalysisStage();
+    const report = await stage.run('http://server-cap.example.com:8001', makeConfig(), [makeDiscoveryReport([server])]);
+    const finding = report.findings.find((f) => f.title === 'Tool can run commands or code: run_command');
+    expect(finding).toBeDefined();
+    expect(finding!.component).toBe('http://server-cap.example.com:8001#run_command');
+    expect(finding!.owaspCategory).toBe('MCP05:2025');
+  });
+});

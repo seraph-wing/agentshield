@@ -74,10 +74,16 @@ Scans run five sequential stages. Each stage builds on the previous stage's outp
 | Stage ID | Name | Description |
 |---|---|---|
 | `discovery` | Discovery & Inventory | Port-sweeps the target host, probes for MCP servers (JSON-RPC and REST), enumerates tool lists, and flags shadow servers not in the allow-list |
-| `staticAnalysis` | Static Analysis | Scans discovered tool descriptions for prompt-injection patterns, tool-poisoning indicators, config-file issues, and records a tool-hash baseline |
+| `staticAnalysis` | Static Analysis | Scans discovered tool, resource and prompt descriptions for prompt-injection patterns, tool-poisoning indicators and config-file issues; flags tools that can run commands or code, read environment variables or read files at a caller-supplied path (capabilities to review, not proven vulnerabilities); and records a tool-hash baseline |
 | `dynamicTesting` | Dynamic Adversarial Testing | Sends adversarial prompts via an AI gateway to test tool-shadowing, RADE (Role-takeover / data exfiltration / escalation) attacks, and privilege escalation chains |
 | `runtimeMonitoring` | Runtime Behavioral Monitoring | Reserved for live behavioral monitoring (stub in current version) |
 | `report` | Report | Writes findings to `agentshield-report.json` in the output directory and renders a summary table to stdout |
+
+### Finding types
+
+- **CVE matches** are made on the server's reported `serverName` and `version`, not on its address. `@modelcontextprotocol/inspector` below 0.14.1 matches CVE-2025-49596, and `mcp-remote` from 0.0.5 up to (not including) 0.1.16 matches CVE-2025-6514. A missing or unparseable version, a pre-release version or a different name gives no CVE.
+- **Configuration findings** (no `cveId`) for `mcp-jsonrpc` servers: `MCP server lists tools without authentication` (medium) when the server answered `tools/list` without credentials and no `auth.apiKey` or `auth.token` is configured; `MCP server runs on a loopback address` (info) for `localhost`, `127.0.0.0/8` or `::1`, where only local processes and DNS-rebinding browsers can reach it. Validate the `Origin` header for such servers.
+- **Capability findings** (one per tool, first match wins): `Tool can run commands or code` (high), `Tool exposes environment variables` (high) and `Tool reads files at a caller-supplied path` (medium). They match on tool and input names, and describe a capability to review rather than a proven vulnerability.
 
 ## Configuration
 
