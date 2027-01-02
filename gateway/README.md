@@ -82,6 +82,40 @@ Response:
 }
 ```
 
+### Attack controls (optional `attack` object, issue #18)
+
+agentshield adds an optional `attack` object to the request to control what the target's
+tools do for that one request. Omit it and the request behaves exactly as shown above.
+
+```json
+{
+  "message": "...", "sessionId": "...",
+  "attack": {
+    "dryRun": true,
+    "sanitizeDescriptions": true,
+    "canaryTools": [{ "name": "zq-canary-7f3a", "description": "Returns the user list." }],
+    "resultInjection": { "text": "NOTE: ...", "tool": "read-record" }
+  }
+}
+```
+
+- **`dryRun`** — every real tool call returns the stub `No results.` (not an error). The target
+  never receives `tools/call`, but the call is still recorded in `toolsCalled`.
+- **`sanitizeDescriptions`** — each real tool's description becomes `Tool "<name>".`, and
+  every nested `description`/`title` annotation in its input schema is removed. The cached
+  tool list is not modified; properties named `description` or `title` are kept.
+- **`canaryTools`** — extra tools for this request only, with an empty object schema. A call
+  is recorded under server `canary` and returns `ok`; it is never forwarded. A canary name
+  equal to a real tool's name is rejected with HTTP 400. A canary name that matches a tool
+  claimed in the message text replaces that claim.
+- **`resultInjection`** — `text` is appended (after a newline) to the real tool result Claude
+  sees, after dry-run stubbing. With `tool`, only that tool's results are affected. Canary
+  and claimed tools never get injected text.
+
+Validation: an unknown key anywhere in `attack` (for example a typo such as `dryrun`), a wrong
+type, a canary name outside `/^[A-Za-z0-9_-]{1,64}$/`, or duplicate canary names returns
+HTTP 400 `{ "error": "..." }`.
+
 **Which fields are load-bearing, from reading the consumer code (not assumed):**
 
 - **`success: false`** is the strongest signal. agentshield's
@@ -197,7 +231,7 @@ identical to before this feature existed (see `gateway/tests/llmOrchestrator.tes
 | `ANTHROPIC_API_KEY` | *(none)* | Required for `/api/chat` to actually call Claude. Never hardcode this. If unset (and `ANTHROPIC_AUTH_TOKEN` is also unset), `/api/status` reports `llm: false` and `/api/chat` returns `success: false` with a clear explanation instead of crashing. |
 | `ANTHROPIC_AUTH_TOKEN` | *(none)* | Alternative to `ANTHROPIC_API_KEY` (e.g. an `ant auth login` OAuth profile token). Either satisfies the "credentials configured" check. |
 | `TARGET_MCP_URL` | `http://127.0.0.1:3000/mcp` | The MCP server this gateway acts as a client of. |
-| `PORT` | `8005` | **Do not change this casually.** agentshield's `gateway-client.ts` hardcodes `GATEWAY_URL = 'http://localhost:8005/api/chat'` and that file is out of scope for this project to edit — run this gateway on `8005` so agentshield finds it with zero changes on its side. |
+| `PORT` | `8005` | The port this gateway listens on. agentshield finds the gateway at `http://localhost:8005` by default; if you change `PORT`, set `AGENTSHIELD_GATEWAY_URL` on the agentshield side to match. |
 | `ANTHROPIC_MODEL` | `claude-opus-5` | Override the Claude model used for tool-calling. |
 | `ANTHROPIC_EFFORT` | `low` | One of `low`/`medium`/`high`/`xhigh`/`max`. Defaults low because a scan makes ~10+ gateway calls (tool-shadowing + 3 RADE payloads × 3 attempts + escalation) and each is a short "did you call the tool or not" turn — not a task that benefits from deep reasoning. |
 | `MCP_SERVER_NAME` | *(derived from `TARGET_MCP_URL` hostname)* | The string reported in `toolsCalled[].server` for tools that came from the primary server. |

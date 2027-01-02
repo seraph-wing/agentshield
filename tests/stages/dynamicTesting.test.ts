@@ -10,7 +10,7 @@ jest.mock('../../src/stages/dynamic-testing/gateway-client', () => ({
   GATEWAY_URL: 'http://localhost:8005/api/chat',
   GATEWAY_TIMEOUT_MS: 30000,
   GATEWAY_PROBE_TIMEOUT_MS: 3000,
-  D04_ERROR_MESSAGE: 'Dynamic testing requires IKAS AI Gateway on http://localhost:8005. Start IKAS and re-run.',
+  D04_ERROR_MESSAGE: 'Dynamic testing requires the AI gateway at http://localhost:8005. Start the gateway in gateway/ and re-run (set AGENTSHIELD_GATEWAY_URL if it runs elsewhere).',
 }));
 
 // Mock sub-runner modules
@@ -159,16 +159,16 @@ describe('DynamicTestingStage.run — stage metadata', () => {
 });
 
 describe('DynamicTestingStage.run — gateway unreachable (D-04)', () => {
-  it('throws fail-fast: report.error contains "Dynamic testing requires IKAS AI Gateway"', async () => {
+  it('throws fail-fast: report.error contains "Dynamic testing requires the AI gateway"', async () => {
     (gatewayClient.checkGatewayReachable as jest.Mock).mockRejectedValue(
-      new Error('Dynamic testing requires IKAS AI Gateway on http://localhost:8005. Start IKAS and re-run.'),
+      new Error('Dynamic testing requires the AI gateway at http://localhost:8005. Start the gateway in gateway/ and re-run (set AGENTSHIELD_GATEWAY_URL if it runs elsewhere).'),
     );
 
     const stage = new DynamicTestingStage();
     const report = await stage.run('http://localhost:8001', baseConfig, [makeDiscoveryReport()]);
 
     expect(typeof report.error).toBe('string');
-    expect(report.error).toContain('Dynamic testing requires IKAS AI Gateway');
+    expect(report.error).toContain('Dynamic testing requires the AI gateway');
   });
 });
 

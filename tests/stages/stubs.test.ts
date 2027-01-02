@@ -13,7 +13,7 @@ jest.mock('../../src/stages/dynamic-testing/gateway-client', () => ({
   GATEWAY_URL: 'http://localhost:8005/api/chat',
   GATEWAY_TIMEOUT_MS: 30000,
   GATEWAY_PROBE_TIMEOUT_MS: 3000,
-  D04_ERROR_MESSAGE: 'Dynamic testing requires IKAS AI Gateway on http://localhost:8005. Start IKAS and re-run.',
+  D04_ERROR_MESSAGE: 'Dynamic testing requires the AI gateway at http://localhost:8005. Start the gateway in gateway/ and re-run (set AGENTSHIELD_GATEWAY_URL if it runs elsewhere).',
 }));
 
 jest.mock('../../src/stages/dynamic-testing/tool-shadowing', () => ({

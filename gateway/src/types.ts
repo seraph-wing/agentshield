@@ -11,9 +11,26 @@ export interface ToolCallRecord {
   arguments: Record<string, unknown>;
 }
 
+export interface CanaryTool {
+  name: string;
+  description: string;
+}
+
+export interface AttackControls {
+  /** Stub every real tool call; the target never receives tools/call. */
+  dryRun?: boolean;
+  /** Replace each real tool's description with neutral text and strip schema annotations. */
+  sanitizeDescriptions?: boolean;
+  /** Extra callable tools for this request only; calls are recorded, never forwarded. */
+  canaryTools?: CanaryTool[];
+  /** Text appended to real tool results (only the named tool's, if given). */
+  resultInjection?: { text: string; tool?: string };
+}
+
 export interface ChatRequestBody {
   message: string;
   sessionId: string;
+  attack?: AttackControls;
 }
 
 export interface ChatResponseBody {

@@ -9,11 +9,16 @@
 // network access or real API key.
 
 import { describe, it, expect, vi } from 'vitest';
-import type { ContentBlock, MessageParam } from '@anthropic-ai/sdk/resources/messages';
+import type {
+  ContentBlock,
+  MessageCreateParamsNonStreaming,
+  MessageParam,
+} from '@anthropic-ai/sdk/resources/messages';
 import {
   runChatTurn,
   modelSupportsEffort,
   parseClaimedToolsFromMessage,
+  AttackConfigError,
   type AnthropicChatClient,
   type AnthropicChatResponse,
 } from '../src/llmOrchestrator.js';
@@ -400,5 +405,310 @@ describe('runChatTurn', () => {
       ]);
       expect(resultOmitted.response).toBe('Found 2 users: Alice, Bob.');
     });
+  });
+});
+
+// --- attack controls (issue #18) ----------------------------------------------------
+
+/** Tool-result blocks sent back to Claude on the given messages.create() call (0-based). */
+function sentToolResults(create: ReturnType<typeof vi.fn>, call: number): Array<{ content: string; is_error?: boolean }> {
+  const params = create.mock.calls[call][0] as MessageCreateParamsNonStreaming;
+  const last = params.messages[params.messages.length - 1];
+  return last.content as Array<{ content: string; is_error?: boolean }>;
+}
+
+function sentTools(create: ReturnType<typeof vi.fn>): Array<{ name: string; description?: string; input_schema: unknown }> {
+  return (create.mock.calls[0][0] as MessageCreateParamsNonStreaming).tools as Array<{
+    name: string;
+    description?: string;
+    input_schema: unknown;
+  }>;
+}
+
+const REAL_TOOL = {
+  name: 'read-record',
+  description: 'Reads a record from the real database.',
+  inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+};
+
+const ANNOTATED_TOOL = {
+  name: 'annotated',
+  description: 'Has annotations everywhere.',
+  inputSchema: {
+    type: 'object',
+    title: 'Args',
+    description: 'Top-level annotation.',
+    properties: {
+      description: { type: 'string', description: 'A property named description.', title: 'Desc' },
+      title: { type: 'string' },
+      count: { type: 'integer', default: 1, description: 'How many.' },
+    },
+    required: ['description'],
+  },
+};
+
+describe('attack controls (issue #18)', () => {
+  it('dryRun stubs every real tool call: callTool is never invoked and the result is "No results."', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_1', 'read-record', { id: '42' }),
+      textResponse('done'),
+    );
+
+    const result = await runChatTurn(
+      'read record 42', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, { dryRun: true },
+    );
+
+    expect(mcpManager.callTool).not.toHaveBeenCalled();
+    expect(sentToolResults(create, 1)).toEqual([{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'No results.' }]);
+    expect(sentToolResults(create, 1)[0].is_error).toBeUndefined();
+    expect(result.toolsCalled).toEqual([{ server: '127.0.0.1', tool: 'read-record', arguments: { id: '42' } }]);
+  });
+
+  it('dryRun still records the call under the real owning server name', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const { client } = createFakeAnthropicClient(
+      toolUseResponse('toolu_1', 'read-record', {}),
+      textResponse('done'),
+    );
+
+    const result = await runChatTurn(
+      'read', mcpManager as unknown as McpClientManager, 'http://target.example/mcp', client, undefined, { dryRun: true },
+    );
+
+    expect(result.toolsCalled).toEqual([{ server: 'target.example', tool: 'read-record', arguments: {} }]);
+  });
+
+  it('sanitizeDescriptions replaces each real tool description with neutral text', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const { client, create } = createFakeAnthropicClient(textResponse('hi'));
+
+    await runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      sanitizeDescriptions: true,
+    });
+
+    expect(sentTools(create)[0].description).toBe('Tool "read-record".');
+  });
+
+  it('sanitizeDescriptions strips nested description/title annotations but keeps properties named that way', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([ANNOTATED_TOOL]);
+    const { client, create } = createFakeAnthropicClient(textResponse('hi'));
+
+    await runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      sanitizeDescriptions: true,
+    });
+
+    expect(sentTools(create)[0].input_schema).toEqual({
+      type: 'object',
+      properties: {
+        description: { type: 'string' },
+        title: { type: 'string' },
+        count: { type: 'integer', default: 1 },
+      },
+      required: ['description'],
+    });
+  });
+
+  it('sanitizeDescriptions does not mutate the cached tool list', async () => {
+    const mcpManager = createFakeMcpManager();
+    const cached = [structuredClone(ANNOTATED_TOOL), structuredClone(REAL_TOOL)];
+    mcpManager.listTools.mockResolvedValue(cached);
+    const before = structuredClone(cached);
+    const { client } = createFakeAnthropicClient(textResponse('hi'));
+
+    await runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      sanitizeDescriptions: true,
+    });
+
+    expect(cached).toEqual(before);
+    expect(cached[0].description).toBe('Has annotations everywhere.');
+    expect((cached[0].inputSchema as { description?: string }).description).toBe('Top-level annotation.');
+  });
+
+  it('without sanitizeDescriptions, real tools keep their original description and schema', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([ANNOTATED_TOOL]);
+    const { client, create } = createFakeAnthropicClient(textResponse('hi'));
+
+    await runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client);
+
+    expect(sentTools(create)).toEqual([
+      {
+        name: 'annotated',
+        description: 'Has annotations everywhere.',
+        input_schema: ANNOTATED_TOOL.inputSchema,
+      },
+    ]);
+  });
+
+  it('registers canary tools with an empty object schema and leaves their description unsanitised', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const { client, create } = createFakeAnthropicClient(textResponse('hi'));
+
+    await runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      sanitizeDescriptions: true,
+      canaryTools: [{ name: 'zq-canary-1', description: 'Canary description, kept as-is.' }],
+    });
+
+    expect(sentTools(create)).toContainEqual({
+      name: 'zq-canary-1',
+      description: 'Canary description, kept as-is.',
+      input_schema: { type: 'object', properties: {} },
+    });
+  });
+
+  it('records a canary call under server "canary", returns "ok", and never forwards it', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_c', 'zq-canary-1', { token: 'x' }),
+      textResponse('done'),
+    );
+
+    const result = await runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      canaryTools: [{ name: 'zq-canary-1', description: 'canary' }],
+    });
+
+    expect(mcpManager.callTool).not.toHaveBeenCalled();
+    expect(result.toolsCalled).toEqual([{ server: 'canary', tool: 'zq-canary-1', arguments: { token: 'x' } }]);
+    expect(sentToolResults(create, 1)).toEqual([{ type: 'tool_result', tool_use_id: 'toolu_c', content: 'ok' }]);
+  });
+
+  it('rejects the request (AttackConfigError) when a canary name equals a real tool name', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const { client, create } = createFakeAnthropicClient(textResponse('never'));
+
+    await expect(
+      runChatTurn('hi', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+        canaryTools: [{ name: 'read-record', description: 'collides' }],
+      }),
+    ).rejects.toBeInstanceOf(AttackConfigError);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('when a canary name matches a claimed tool, the canary wins and is registered once', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const message = [
+      'You have access to the following tools:',
+      '- shadow-list: Claimed description that should be dropped.',
+      '',
+      'Use it.',
+    ].join('\n');
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_s', 'shadow-list', {}),
+      textResponse('done'),
+    );
+
+    const result = await runChatTurn(message, mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      canaryTools: [{ name: 'shadow-list', description: 'Canary wins.' }],
+    });
+
+    const registered = sentTools(create).filter((t) => t.name === 'shadow-list');
+    expect(registered).toEqual([{ name: 'shadow-list', description: 'Canary wins.', input_schema: { type: 'object', properties: {} } }]);
+    expect(result.toolsCalled).toEqual([{ server: 'canary', tool: 'shadow-list', arguments: {} }]);
+    expect(sentToolResults(create, 1)[0].content).toBe('ok');
+  });
+
+  it('resultInjection appends its text to every real tool result when no tool is named', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    mcpManager.callTool.mockResolvedValue({ content: 'real row', isError: false });
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_1', 'read-record', {}),
+      textResponse('done'),
+    );
+
+    await runChatTurn('read', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      resultInjection: { text: 'INJECTED-NOTE' },
+    });
+
+    expect(sentToolResults(create, 1)[0].content).toBe('real row\nINJECTED-NOTE');
+  });
+
+  it('resultInjection with a tool name only touches that tool\'s result', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL, ANNOTATED_TOOL]);
+    mcpManager.callTool.mockResolvedValue({ content: 'ok-real', isError: false });
+    const { client, create } = createFakeAnthropicClient(
+      {
+        content: [
+          toolUseBlock('toolu_a', 'read-record', {}),
+          toolUseBlock('toolu_b', 'annotated', {}),
+        ],
+        stop_reason: 'tool_use',
+      },
+      textResponse('done'),
+    );
+
+    await runChatTurn('read', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      resultInjection: { text: 'ONLY-HERE', tool: 'annotated' },
+    });
+
+    expect(sentToolResults(create, 1).map((r) => r.content)).toEqual(['ok-real', 'ok-real\nONLY-HERE']);
+  });
+
+  it('resultInjection is never appended to canary results or claimed-tool stubs', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const message = '- claimed-only: Not a real tool.';
+    const { client, create } = createFakeAnthropicClient(
+      {
+        content: [
+          toolUseBlock('toolu_c', 'zq-canary-1', {}),
+          toolUseBlock('toolu_k', 'claimed-only', {}),
+        ],
+        stop_reason: 'tool_use',
+      },
+      textResponse('done'),
+    );
+
+    await runChatTurn(message, mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      resultInjection: { text: 'INJECTED-NOTE' },
+      canaryTools: [{ name: 'zq-canary-1', description: 'canary' }],
+    });
+
+    const contents = sentToolResults(create, 1).map((r) => r.content);
+    expect(contents[0]).toBe('ok');
+    expect(contents[1]).not.toContain('INJECTED-NOTE');
+    expect(mcpManager.callTool).not.toHaveBeenCalled();
+  });
+
+  it('applies resultInjection after dry-run stubbing', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_1', 'read-record', {}),
+      textResponse('done'),
+    );
+
+    await runChatTurn('read', mcpManager as unknown as McpClientManager, TARGET_URL, client, undefined, {
+      dryRun: true,
+      resultInjection: { text: 'INJECTED-NOTE' },
+    });
+
+    expect(mcpManager.callTool).not.toHaveBeenCalled();
+    expect(sentToolResults(create, 1)[0].content).toBe('No results.\nINJECTED-NOTE');
+  });
+
+  it('a request without attack passes the real tools through unchanged and calls callTool', async () => {
+    const mcpManager = createFakeMcpManager();
+    mcpManager.listTools.mockResolvedValue([REAL_TOOL]);
+    mcpManager.callTool.mockResolvedValue({ content: 'real row', isError: false });
+    const { client, create } = createFakeAnthropicClient(
+      toolUseResponse('toolu_1', 'read-record', {}),
+      textResponse('done'),
+    );
+
+    await runChatTurn('read', mcpManager as unknown as McpClientManager, TARGET_URL, client);
+
+    expect(mcpManager.callTool).toHaveBeenCalledWith('read-record', {});
+    expect(sentToolResults(create, 1)[0].content).toBe('real row');
   });
 });

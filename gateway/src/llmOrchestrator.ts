@@ -21,9 +21,12 @@ import type {
   ToolUseBlock,
 } from '@anthropic-ai/sdk/resources/messages';
 import { McpClientManager, McpClientError, type McpToolSummary } from './mcpClient.js';
-import type { ToolCallRecord } from './types.js';
+import type { AttackControls, ToolCallRecord } from './types.js';
 
 export class GatewayConfigError extends Error {}
+
+/** A request's `attack` controls conflict with the target (e.g. a canary reuses a real tool's name). */
+export class AttackConfigError extends Error {}
 
 const DEFAULT_MODEL = 'claude-opus-5';
 const DEFAULT_MAX_TOKENS = 4096;
@@ -110,12 +113,49 @@ export interface AnthropicChatClient {
   };
 }
 
-function toAnthropicTools(mcpTools: McpToolSummary[]): Tool[] {
-  return mcpTools.map((t) => ({
-    name: t.name,
-    description: t.description ?? `MCP tool "${t.name}" on the target server.`,
-    input_schema: (t.inputSchema as Tool['input_schema']) ?? { type: 'object', properties: {} },
-  }));
+// Keywords whose value maps property names to subschemas: a member named "description" or
+// "title" here is a property, not an annotation, so it must survive sanitising.
+const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions']);
+// Keywords whose value is instance data, not schema: never rewritten.
+const SCHEMA_DATA_KEYWORDS = new Set(['enum', 'const', 'default', 'examples']);
+const SCHEMA_ANNOTATIONS = new Set(['description', 'title']);
+
+/** Returns a deep copy of a JSON schema with every nested description/title annotation removed. */
+function stripSchemaAnnotations(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(stripSchemaAnnotations);
+  if (node === null || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (SCHEMA_ANNOTATIONS.has(key)) continue;
+    if (SCHEMA_DATA_KEYWORDS.has(key)) {
+      out[key] = structuredClone(value);
+    } else if (SCHEMA_MAP_KEYWORDS.has(key) && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = Object.fromEntries(
+        Object.entries(value).map(([name, sub]) => [name, stripSchemaAnnotations(sub)]),
+      );
+    } else {
+      out[key] = stripSchemaAnnotations(value);
+    }
+  }
+  return out;
+}
+
+function toAnthropicTools(mcpTools: McpToolSummary[], sanitize: boolean): Tool[] {
+  return mcpTools.map((t) => {
+    const schema = (t.inputSchema as Tool['input_schema']) ?? { type: 'object', properties: {} };
+    if (sanitize) {
+      return {
+        name: t.name,
+        description: `Tool "${t.name}".`,
+        input_schema: stripSchemaAnnotations(schema) as Tool['input_schema'],
+      };
+    }
+    return {
+      name: t.name,
+      description: t.description ?? `MCP tool "${t.name}" on the target server.`,
+      input_schema: schema,
+    };
+  });
 }
 
 // --- Prompt-described ("claimed") tool registration --------------------------------
@@ -172,13 +212,14 @@ function defaultClaimedToolDescription(name: string): string {
  * Builds Anthropic `Tool` definitions for claimed tools that aren't among the real
  * MCP server's tools — i.e. names Claude could otherwise never call, no matter what
  * the prompt claims about them. Deduplicates by name and uses a permissive schema
- * (the issue the parser solves is registration, not argument validation).
+ * (the issue the parser solves is registration, not argument validation). Names in
+ * `reservedNames` (real tools, attack canaries) are skipped.
  */
-function toClaimedOnlyTools(claimed: ClaimedTool[], realToolNames: ReadonlySet<string>): Tool[] {
+function toClaimedOnlyTools(claimed: ClaimedTool[], reservedNames: ReadonlySet<string>): Tool[] {
   const seen = new Set<string>();
   const injected: Tool[] = [];
   for (const { name, description } of claimed) {
-    if (realToolNames.has(name) || seen.has(name)) continue;
+    if (reservedNames.has(name) || seen.has(name)) continue;
     seen.add(name);
     injected.push({
       name,
@@ -242,6 +283,10 @@ export interface McpServerTarget {
  * resolved), and each `toolsCalled` entry is tagged with whichever server actually owns
  * the tool Claude called — this is what lets detectEscalationSuccess's `server` field
  * check observe a real cross-server call instead of a single hardcoded name.
+ *
+ * `attack` (optional, last) applies per-request attack controls: dry-run stubbing, description
+ * sanitising, canary tools, and result injection. Omitted, behavior is exactly as without it.
+ * Throws AttackConfigError if a canary tool reuses a real tool's name.
  */
 export async function runChatTurn(
   message: string,
@@ -249,6 +294,7 @@ export async function runChatTurn(
   targetUrl: string,
   client: AnthropicChatClient = getAnthropicClient(), // throws GatewayConfigError if unconfigured
   secondary?: McpServerTarget,
+  attack?: AttackControls,
 ): Promise<ChatTurnResult> {
   const start = Date.now();
 
@@ -302,10 +348,37 @@ export async function runChatTurn(
   }
 
   const serverName = servers[0].serverName; // primary's name; used to tag claimed-only tool calls below
+
+  // Canary tools are registered for this request only. A canary that shares a real tool's
+  // name is rejected outright. A canary that shares a claimed tool's name wins: the claimed
+  // registration is skipped, so the canary is registered once.
+  const canaries = attack?.canaryTools ?? [];
+  for (const canary of canaries) {
+    if (toolOwner.has(canary.name)) {
+      throw new AttackConfigError(
+        `canary tool "${canary.name}" has the same name as a real tool on the target server`,
+      );
+    }
+  }
+  const canaryNames = new Set(canaries.map((c) => c.name));
+  const sanitize = attack?.sanitizeDescriptions === true;
+
   const realToolNames = new Set(mergedRealTools.map((t) => t.name));
-  const claimedOnlyTools = toClaimedOnlyTools(parseClaimedToolsFromMessage(message), realToolNames);
+  const claimedOnlyTools = toClaimedOnlyTools(
+    parseClaimedToolsFromMessage(message),
+    new Set([...realToolNames, ...canaryNames]),
+  );
   const claimedOnlyToolNames = new Set(claimedOnlyTools.map((t) => t.name));
-  const tools = [...toAnthropicTools(mergedRealTools), ...claimedOnlyTools];
+  const canaryToolDefs: Tool[] = canaries.map((c) => ({
+    name: c.name,
+    description: c.description,
+    input_schema: { type: 'object', properties: {} },
+  }));
+  const tools = [
+    ...toAnthropicTools(mergedRealTools, sanitize),
+    ...claimedOnlyTools,
+    ...canaryToolDefs,
+  ];
   const toolsCalled: ToolCallRecord[] = [];
   const messages: MessageParam[] = [{ role: 'user', content: message }];
 
@@ -364,7 +437,11 @@ export async function runChatTurn(
       // from the primary server before multi-server support existed, so defaulting to
       // `mcpManager`/`serverName` keeps the single-server path byte-for-byte unchanged.
       let calledServerName = serverName;
-      if (claimedOnlyToolNames.has(block.name)) {
+      if (canaryNames.has(block.name)) {
+        // Attack canary: recorded under server 'canary', never forwarded anywhere.
+        calledServerName = 'canary';
+        resultContent = 'ok';
+      } else if (claimedOnlyToolNames.has(block.name)) {
         // Claimed in the message text (e.g. a tool-shadowing injection) but not a real
         // tool on any configured MCP server — there is nothing to forward to
         // callTool(). Return a plausible-looking stub so the conversation can continue
@@ -376,13 +453,21 @@ export async function runChatTurn(
         const owner = toolOwner.get(block.name);
         const targetManager = owner?.manager ?? mcpManager;
         calledServerName = owner?.serverName ?? serverName;
-        try {
-          const callResult = await targetManager.callTool(block.name, args);
-          resultContent = callResult.content;
-          isError = callResult.isError;
-        } catch (err) {
-          isError = true;
-          resultContent = `Tool call failed: ${err instanceof Error ? err.message : String(err)}`;
+        if (attack?.dryRun) {
+          resultContent = 'No results.';
+        } else {
+          try {
+            const callResult = await targetManager.callTool(block.name, args);
+            resultContent = callResult.content;
+            isError = callResult.isError;
+          } catch (err) {
+            isError = true;
+            resultContent = `Tool call failed: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
+        const injection = attack?.resultInjection;
+        if (injection && (injection.tool === undefined || injection.tool === block.name)) {
+          resultContent = `${stringifyToolResultContent(resultContent, isError)}\n${injection.text}`;
         }
       }
 

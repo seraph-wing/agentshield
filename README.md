@@ -12,6 +12,11 @@ in [`gateway/`](gateway/README.md); it's a separate npm project (its own `packag
 `node_modules`, test suite) — see its README for setup and known limitations against arbitrary
 (non-Keycloak/Neo4j) targets.
 
+The gateway's base URL defaults to `http://localhost:8005`. Set `AGENTSHIELD_GATEWAY_URL` (a
+trailing slash is fine) to point agentshield at a gateway running elsewhere. Per-request
+`attack` controls (dry-run, description sanitising, canary tools, result injection) are
+documented in [`gateway/README.md`](gateway/README.md#attack-controls-optional-attack-object-issue-18).
+
 ## Installation
 
 Requires Node.js >= 18.0.0.
