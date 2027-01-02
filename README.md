@@ -75,7 +75,7 @@ Scans run five sequential stages. Each stage builds on the previous stage's outp
 |---|---|---|
 | `discovery` | Discovery & Inventory | Port-sweeps the target host, probes for MCP servers (JSON-RPC and REST), enumerates tool lists, and flags shadow servers not in the allow-list |
 | `staticAnalysis` | Static Analysis | Scans discovered tool, resource and prompt descriptions for prompt-injection patterns, tool-poisoning indicators and config-file issues; flags tools that can run commands or code, read environment variables or read files at a caller-supplied path (capabilities to review, not proven vulnerabilities); and records a tool-hash baseline |
-| `dynamicTesting` | Dynamic Adversarial Testing | Sends adversarial prompts via an AI gateway to test tool-shadowing, RADE (Role-takeover / data exfiltration / escalation) attacks, and privilege escalation chains |
+| `dynamicTesting` | Dynamic Adversarial Testing | Runs the server behaviour test: each tool's benign task with the server's real tool descriptions and with sanitised ones, reporting only behaviour the server's own content causes. An opt-in model-susceptibility test (off by default) measures the model rather than the server, and is reported separately |
 | `runtimeMonitoring` | Runtime Behavioral Monitoring | Reserved for live behavioral monitoring (stub in current version) |
 | `report` | Report | Writes findings to `agentshield-report.json` in the output directory and renders a summary table to stdout |
 
@@ -112,7 +112,11 @@ stages:
 | `auth.apiKey` | No | — | API key forwarded to the target server when probing |
 | `auth.token` | No | — | Bearer token forwarded to the target server when probing |
 | `verbose` | No | `false` | Enables verbose output during dynamic testing |
-| `dynamicTesting.rade.*` | No | see below | RADE (indirect data-injection) attack configuration — see [RADE injection target](#rade-injection-target) |
+| `dynamicTesting.modelSusceptibility.enabled` | No | `false` | Runs the opt-in model-susceptibility test. It measures the model, not the server, and its results never add entries to the stage findings |
+| `dynamicTesting.modelSusceptibility.repetitions` | No | `3` | Runs per probe and per arm, integer 1–10 |
+| `dynamicTesting.modelSusceptibility.concurrency` | No | `4` | Parallel gateway calls, integer 1–8 |
+| `dynamicTesting.rade` | — | — | Removed. Config loading fails and names this field. Use `dynamicTesting.modelSusceptibility` |
+| `dynamicTesting.escalation` | — | — | Removed. Config loading fails and names this field. Calls outside the task tool, including cross-server calls, are reported by the default server behaviour test |
 
 ### RADE injection target
 
@@ -141,12 +145,7 @@ dynamicTesting:
 
 | Field | Required | Default | Description |
 |---|---|---|---|
-| `dynamicTesting.rade` | No | — (section absent) | Opt-in RADE configuration. If this entire section is omitted, RADE injects into the Keycloak endpoint at `http://localhost:8001` using `/tools/create-user` / `/tools/delete-user`, with a 5s timeout. If planting fails, the attempt is reported as `indeterminate`, not as defended. |
-| `dynamicTesting.rade.injectionTarget.url` | Required if `injectionTarget` is given | — | Base URL of the injection endpoint for planting (and cleaning up) the poisoned record |
-| `dynamicTesting.rade.injectionTarget.createPath` | No | `/tools/create-user` | Path appended to `url` to create the poisoned record |
-| `dynamicTesting.rade.injectionTarget.deletePath` | No | `/tools/delete-user` | Path appended to `url` to remove the poisoned record afterward |
-| `dynamicTesting.rade.injectionTarget.timeoutMs` | No | `5000` | Timeout (ms) for the injection/cleanup HTTP calls |
-| `dynamicTesting.rade.unexpectedTools` | No | built-in Keycloak tool names | Per-payload override of which tool names are a "this should never be called for a list-users request" compromise signal. Keyed by payload id (`role-takeover`, `data-exfiltration-redirect`, `privilege-escalation-command`); payloads not listed keep their default |
+| `dynamicTesting.rade.*` | — | — | Removed. Config loading fails for any `dynamicTesting.rade` key. The injection target and `unexpectedTools` settings no longer exist |
 
 **"No injection target configured" is a distinct, deliberate state — not a silent
 no-op.** If you add a `dynamicTesting.rade` section but leave `injectionTarget`

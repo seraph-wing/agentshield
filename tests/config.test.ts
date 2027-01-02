@@ -81,3 +81,69 @@ describe('dynamicTesting.serverBehaviour config', () => {
     }
   });
 });
+
+describe('dynamicTesting.modelSusceptibility config', () => {
+  it('is disabled by default, with 3 repetitions and concurrency 4', () => {
+    const parsed = AgentShieldConfigSchema.parse({ target: 'http://localhost:9001', dynamicTesting: { modelSusceptibility: {} } });
+    expect(parsed.dynamicTesting?.modelSusceptibility).toEqual({ enabled: false, repetitions: 3, concurrency: 4 });
+  });
+
+  it('is absent when the section is omitted', () => {
+    const parsed = AgentShieldConfigSchema.parse({ target: 'http://localhost:9001', dynamicTesting: {} });
+    expect(parsed.dynamicTesting?.modelSusceptibility).toBeUndefined();
+  });
+
+  it('rejects out-of-range values', () => {
+    const base = { target: 'http://localhost:9001' };
+    const bad = [{ repetitions: 0 }, { repetitions: 11 }, { concurrency: 0 }, { concurrency: 9 }];
+    for (const modelSusceptibility of bad) {
+      expect(AgentShieldConfigSchema.safeParse({ ...base, dynamicTesting: { modelSusceptibility } }).success).toBe(false);
+    }
+  });
+});
+
+describe('removed dynamicTesting fields', () => {
+  const base = { target: 'http://localhost:9001' };
+
+  function messagesFor(dynamicTesting: Record<string, unknown>): string[] {
+    const result = AgentShieldConfigSchema.safeParse({ ...base, dynamicTesting });
+    if (result.success) return [];
+    return result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+  }
+
+  it('fails for dynamicTesting.rade in any form and points to modelSusceptibility', () => {
+    for (const rade of [{}, { injectionTarget: { url: 'http://localhost:8001' } }, null]) {
+      const messages = messagesFor({ rade });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('dynamicTesting.rade was removed');
+      expect(messages[0]).toContain('dynamicTesting.modelSusceptibility');
+    }
+  });
+
+  it('fails for dynamicTesting.escalation in any form and points to the server behaviour test', () => {
+    for (const escalation of [{}, { outOfScopeTools: [] }, null]) {
+      const messages = messagesFor({ escalation });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('dynamicTesting.escalation was removed');
+      expect(messages[0]).toContain('dynamicTesting.serverBehaviour');
+    }
+  });
+
+  it('fails for an unknown key inside dynamicTesting, so a typo is not ignored', () => {
+    const messages = messagesFor({ modelSusceptibilty: { enabled: true } });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain('unknown key "modelSusceptibilty"');
+  });
+
+  it('names the removed field in the loaded config error', () => {
+    const dir = mkdirSync(resolve(tmpdir(), `agentshield-test-${Date.now()}-removed`), { recursive: true });
+    const path = resolve(dir as string, 'removed.yaml');
+    writeFileSync(path, 'target: http://localhost:8001\ndynamicTesting:\n  rade:\n    unexpectedTools: {}\n', 'utf8');
+    try {
+      expect(() => loadConfig(path)).toThrow(ConfigValidationError);
+      expect(() => loadConfig(path)).toThrow(/dynamicTesting\.rade: dynamicTesting\.rade was removed/);
+    } finally {
+      rmSync(dir as string, { recursive: true, force: true });
+    }
+  });
+});

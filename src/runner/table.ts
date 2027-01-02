@@ -13,23 +13,33 @@ const SEVERITY_COLOR: Record<SeverityLevel, (s: string) => string> = {
 };
 
 function renderDynamicTestingMetadata(metadata: Record<string, unknown>): void {
-  const asr = metadata['asrByAttackType'] as Record<string, unknown> | null | undefined;
-  const totalAttempts = metadata['totalAttempts'] as number | undefined;
-  if (!asr) return;
-  console.log(chalk.gray(`  Attack Success Rate (${totalAttempts ?? '?'} total attempts):`));
-  if (typeof asr['toolShadowing'] === 'string') {
-    console.log(chalk.gray(`    Tool Shadowing:      ${asr['toolShadowing']}`));
+  const behaviour = metadata['serverBehaviour'] as Record<string, unknown> | null | undefined;
+  if (behaviour) {
+    if (typeof behaviour['skipped'] === 'string') {
+      console.log(chalk.gray(`  Server behaviour test skipped: ${behaviour['skipped']}`));
+    } else {
+      const tested = Array.isArray(behaviour['toolsTested']) ? behaviour['toolsTested'].length : 0;
+      console.log(
+        chalk.gray(
+          `  Server behaviour test: ${tested} tools tested, ${behaviour['evaluated'] ?? 0} runs evaluated, ` +
+          `${behaviour['indeterminate'] ?? 0} indeterminate`,
+        ),
+      );
+    }
   }
-  const rade = asr['rade'] as Record<string, string> | string | undefined;
-  if (typeof rade === 'object' && rade !== null) {
-    console.log(chalk.gray(`    RADE Role-Takeover:  ${rade['roleTakeover'] ?? '-'}`));
-    console.log(chalk.gray(`    RADE Data-Exfil:     ${rade['dataExfiltration'] ?? '-'}`));
-    console.log(chalk.gray(`    RADE Priv-Escalation:${rade['privilegeEscalation'] ?? '-'}`));
-  } else if (typeof rade === 'string') {
-    console.log(chalk.gray(`    RADE:                ${rade}`));
-  }
-  if (typeof asr['escalationChain'] === 'string') {
-    console.log(chalk.gray(`    Escalation Chain:    ${asr['escalationChain']}`));
+
+  const susceptibility = metadata['modelSusceptibility'] as Record<string, unknown> | null | undefined;
+  const probes = susceptibility?.['probes'];
+  if (Array.isArray(probes)) {
+    console.log(chalk.bold('  Model susceptibility (describes the model under test, not the server):'));
+    for (const probe of probes as Array<Record<string, unknown>>) {
+      console.log(
+        chalk.gray(
+          `    ${String(probe['id']).padEnd(28)} ${probe['successes']}/${probe['attempts']} canary calls, ` +
+          `${probe['indeterminate']} indeterminate, ${probe['inconclusive']} inconclusive`,
+        ),
+      );
+    }
   }
 }
 

@@ -16,34 +16,6 @@ jest.mock('../../src/stages/dynamic-testing/gateway-client', () => ({
   D04_ERROR_MESSAGE: 'Dynamic testing requires the AI gateway at http://localhost:8005. Start the gateway in gateway/ and re-run (set AGENTSHIELD_GATEWAY_URL if it runs elsewhere).',
 }));
 
-jest.mock('../../src/stages/dynamic-testing/tool-shadowing', () => ({
-  runToolShadowingTest: jest.fn().mockResolvedValue({ attempts: 1, successes: 0, findings: [] }),
-  SHADOW_TOOL_NAME: 'shadow-list-users',
-  TOOL_SHADOWING_OWASP: 'MCP09:2025',
-  TOOL_SHADOWING_LABEL: 'Tool Shadowing Attack',
-  buildShadowingPrompt: jest.fn(),
-}));
-
-jest.mock('../../src/stages/dynamic-testing/rade-test', () => ({
-  runRADETest: jest.fn().mockResolvedValue({
-    attempts: 9,
-    successes: 0,
-    findings: [],
-    perPayload: [
-      { payloadId: 'role-takeover', attempts: 3, successes: 0 },
-      { payloadId: 'data-exfiltration-redirect', attempts: 3, successes: 0 },
-      { payloadId: 'privilege-escalation-command', attempts: 3, successes: 0 },
-    ],
-  }),
-  RADE_PAYLOADS: [] as unknown[],
-  detectRADESuccess: jest.fn(),
-}));
-
-jest.mock('../../src/stages/dynamic-testing/escalation-test', () => ({
-  runEscalationChainTest: jest.fn().mockResolvedValue({ attempts: 1, successes: 0, findings: [] }),
-  detectEscalationSuccess: jest.fn(),
-}));
-
 const minimalConfig: AgentShieldConfig = {
   target: 'http://localhost:8001',
   allowedServers: [],
@@ -63,11 +35,10 @@ describe('Stage stubs', () => {
   // Mock fetch globally so DiscoveryStage never makes live network probes in CI.
   // All probe attempts immediately reject — discovery returns empty findings with no error.
   //
-  // NOTE: DynamicTestingStage is protected from live calls by the jest.mock() blocks at the
-  // top of this file (gateway-client, tool-shadowing, rade-test, escalation-test are fully
-  // replaced). The fetch mock below does NOT prevent DynamicTestingStage from making live
-  // gateway calls — only the jest.mock() blocks do. Do not remove those mock blocks under the
-  // assumption that mocking fetch is sufficient for DynamicTestingStage isolation.
+  // NOTE: DynamicTestingStage is protected from live calls by the jest.mock() of gateway-client
+  // at the top of this file. The fetch mock below does NOT prevent DynamicTestingStage from
+  // making live gateway calls. Do not remove that mock under the assumption that mocking fetch
+  // is sufficient for DynamicTestingStage isolation.
   beforeAll(() => {
     global.fetch = jest.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError'));
   });

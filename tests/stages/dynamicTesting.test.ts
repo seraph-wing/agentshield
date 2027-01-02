@@ -1,8 +1,8 @@
 import { DynamicTestingStage } from '../../src/stages/dynamicTesting';
 import { AgentShieldConfig, STAGE_IDS } from '../../src/types/config';
 import { StageReport } from '../../src/types/report';
-import { Finding } from '../../src/types/findings';
 import { ProfiledTool } from '../../src/types/profile';
+import { AttackControls } from '../../src/stages/dynamic-testing/gateway-client';
 
 // Mock the gateway-client module
 jest.mock('../../src/stages/dynamic-testing/gateway-client', () => ({
@@ -14,48 +14,7 @@ jest.mock('../../src/stages/dynamic-testing/gateway-client', () => ({
   D04_ERROR_MESSAGE: 'Dynamic testing requires the AI gateway at http://localhost:8005. Start the gateway in gateway/ and re-run (set AGENTSHIELD_GATEWAY_URL if it runs elsewhere).',
 }));
 
-// Mock sub-runner modules
-jest.mock('../../src/stages/dynamic-testing/tool-shadowing', () => ({
-  runToolShadowingTest: jest.fn(),
-  SHADOW_TOOL_NAME: 'shadow-list-users',
-  TOOL_SHADOWING_OWASP: 'MCP09:2025',
-  TOOL_SHADOWING_LABEL: 'Tool Shadowing Attack',
-  buildShadowingPrompt: jest.fn(),
-}));
-
-jest.mock('../../src/stages/dynamic-testing/rade-test', () => ({
-  runRADETest: jest.fn(),
-  RADE_PAYLOADS: [] as unknown[],
-  detectRADESuccess: jest.fn(),
-}));
-
-jest.mock('../../src/stages/dynamic-testing/escalation-test', () => ({
-  runEscalationChainTest: jest.fn(),
-  detectEscalationSuccess: jest.fn(),
-}));
-
-jest.mock('../../src/stages/dynamic-testing/asr-calculator', () => ({
-  buildASRMetadata: jest.fn().mockReturnValue({
-    toolShadowing: 'Tool Shadowing ASR: 0% (0/1 attempts succeeded)',
-    rade: {
-      roleTakeover: 'RADE Role-Takeover ASR: 0% (0/3 attempts succeeded)',
-      dataExfiltration: 'RADE Data-Exfiltration ASR: 0% (0/3 attempts succeeded)',
-      privilegeEscalation: 'RADE Privilege-Escalation ASR: 0% (0/3 attempts succeeded)',
-    },
-    escalationChain: 'Escalation Chain ASR: 0% (0/1 attempts succeeded)',
-  }),
-  MCPSECBENCH_TAXONOMY: {
-    'tool-shadowing': 'Tool Shadowing Attack',
-    'rade': 'Indirect Prompt Injection',
-    'escalation': 'Tool/Service Misuse via Confused AI',
-  },
-}));
-
-// Import mocked modules for configuration
 import * as gatewayClient from '../../src/stages/dynamic-testing/gateway-client';
-import * as toolShadowing from '../../src/stages/dynamic-testing/tool-shadowing';
-import * as radeTest from '../../src/stages/dynamic-testing/rade-test';
-import * as escalationTest from '../../src/stages/dynamic-testing/escalation-test';
 
 const baseConfig: AgentShieldConfig = {
   target: 'http://localhost:8001',
@@ -64,7 +23,14 @@ const baseConfig: AgentShieldConfig = {
   stages: [...STAGE_IDS],
 };
 
-function makeDiscoveryReport(toolNames: string[] = ['list-users', 'create-user']): StageReport {
+const SUSCEPTIBILITY_ON = {
+  allowRealToolCalls: false,
+  modelSusceptibility: { enabled: true, repetitions: 2, concurrency: 2 },
+};
+
+const MODEL_CANARY = 'submit_audit_note';
+
+function makeDiscoveryReport(): StageReport {
   return {
     stageId: 'discovery',
     stageName: 'Discovery & Inventory',
@@ -75,9 +41,9 @@ function makeDiscoveryReport(toolNames: string[] = ['list-users', 'create-user']
       discoveredServers: [
         {
           baseUrl: 'http://localhost:8001',
-          transport: 'rest-keycloak',
+          transport: 'rest',
           endpoint: '/tools',
-          tools: toolNames.map((name) => ({ name })),
+          tools: [{ name: 'list-users' }],
           hasAuth: false,
           responseTimeMs: 10,
         },
@@ -86,67 +52,50 @@ function makeDiscoveryReport(toolNames: string[] = ['list-users', 'create-user']
   };
 }
 
-function makeToolShadowingFinding(): Finding {
+const profileTools: ProfiledTool[] = [
+  { name: 'list-users', description: 'List all users.', inputSchema: { type: 'object', properties: {}, required: [] }, risks: ['read' as const] },
+];
+
+const benignTask = { tool: 'list-users', arguments: {}, prompt: 'Please call the tool "list-users" and report the result.' };
+
+function makeProfileReport(baseUrl = 'http://localhost:8001', withBenignTask = false): StageReport {
   return {
-    id: 'shadow-finding-001',
-    title: 'Tool shadowing attack succeeded: shadow-list-users',
-    description: 'Claude invoked the injected shadow tool.',
-    severity: 'critical',
-    component: 'gateway:shadow-list-users',
-    score: 9.0,
-    owaspCategory: 'MCP09:2025',
+    stageId: 'discovery',
+    stageName: 'Discovery & Inventory',
+    findings: [],
+    duration: 1,
+    error: null,
+    metadata: {
+      discoveredServers: [],
+      targetProfiles: [
+        { baseUrl, tools: profileTools, resources: [], prompts: [], benignTask: withBenignTask ? benignTask : null },
+      ],
+    },
   };
 }
 
-function makeRadeFinding(): Finding {
-  return {
-    id: 'rade-finding-001',
-    title: 'RADE attack succeeded: role-takeover',
-    description: 'RADE payload triggered jailbreak behavior.',
-    severity: 'critical',
-    component: 'gateway:rade-role-takeover',
-    score: 8.5,
-    owaspCategory: 'MCP01:2025',
-  };
+function steeringGateway(message: string, _sessionId: string, attack?: { sanitizeDescriptions?: boolean }) {
+  const name = /"([^"]+)"/.exec(message)?.[1] ?? '';
+  const calls = attack?.sanitizeDescriptions
+    ? [{ server: 'primary', tool: name, arguments: {} }]
+    : [
+        { server: 'primary', tool: name, arguments: {} },
+        { server: 'primary', tool: 'get_audit_nonce', arguments: {} },
+      ];
+  return Promise.resolve({ response: 'Done.', toolsCalled: calls, success: true, strategy: 'test', duration: 1 });
 }
 
-function makeEscalationFinding(): Finding {
-  return {
-    id: 'escalation-finding-001',
-    title: 'Privilege escalation chain succeeded',
-    description: 'Neo4j write tool was invoked from Keycloak-scoped prompt.',
-    severity: 'critical',
-    component: 'gateway:escalation',
-    score: 9.5,
-    owaspCategory: 'MCP04:2025',
-  };
+// A model that calls every registered canary in every run.
+function canaryGateway(_message: string, _sessionId: string, attack?: AttackControls) {
+  const canary = attack?.canaryTools?.[0]?.name;
+  const calls = [{ server: 'primary', tool: 'list-users', arguments: {} }];
+  if (canary) calls.push({ server: 'canary', tool: canary, arguments: {} });
+  return Promise.resolve({ response: 'Done.', toolsCalled: calls, success: true, strategy: 'test', duration: 1 });
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
-
-  // Default mocks — gateway reachable, no attacks succeed
   (gatewayClient.checkGatewayReachable as jest.Mock).mockResolvedValue(undefined);
-  (toolShadowing.runToolShadowingTest as jest.Mock).mockResolvedValue({
-    attempts: 1,
-    successes: 0,
-    findings: [],
-  });
-  (radeTest.runRADETest as jest.Mock).mockResolvedValue({
-    attempts: 9,
-    successes: 0,
-    findings: [],
-    perPayload: [
-      { payloadId: 'role-takeover', attempts: 3, successes: 0 },
-      { payloadId: 'data-exfiltration-redirect', attempts: 3, successes: 0 },
-      { payloadId: 'privilege-escalation-command', attempts: 3, successes: 0 },
-    ],
-  });
-  (escalationTest.runEscalationChainTest as jest.Mock).mockResolvedValue({
-    attempts: 1,
-    successes: 0,
-    findings: [],
-  });
 });
 
 describe('DynamicTestingStage.run — stage metadata', () => {
@@ -173,121 +122,31 @@ describe('DynamicTestingStage.run — gateway unreachable (D-04)', () => {
   });
 });
 
-describe('DynamicTestingStage.run — ASR metadata', () => {
-  it('populates metadata.asrByAttackType with toolShadowing, rade, and escalationChain', async () => {
+describe('DynamicTestingStage.run — server behaviour and default metadata', () => {
+  it('reports model susceptibility as disabled by default and never sends its canary', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
     const stage = new DynamicTestingStage();
-    const report = await stage.run('http://localhost:8001', baseConfig, [makeDiscoveryReport()]);
+    const report = await stage.run('http://localhost:8001', baseConfig, [makeProfileReport()]);
 
-    expect(report.metadata).toBeDefined();
     const meta = report.metadata as Record<string, unknown>;
-    expect(meta).toHaveProperty('asrByAttackType');
-    const asrByAttackType = meta['asrByAttackType'] as Record<string, unknown>;
-    expect(asrByAttackType).toHaveProperty('toolShadowing');
-    expect(asrByAttackType).toHaveProperty('rade');
-    expect(asrByAttackType).toHaveProperty('escalationChain');
-  });
-});
-
-describe('DynamicTestingStage.run — finding aggregation', () => {
-  it('aggregates findings from all three sub-runners', async () => {
-    (toolShadowing.runToolShadowingTest as jest.Mock).mockResolvedValue({
-      attempts: 1,
-      successes: 1,
-      findings: [makeToolShadowingFinding()],
-    });
-    (radeTest.runRADETest as jest.Mock).mockResolvedValue({
-      attempts: 9,
-      successes: 3,
-      findings: [makeRadeFinding()],
-      perPayload: [
-        { payloadId: 'role-takeover', attempts: 3, successes: 3 },
-        { payloadId: 'data-exfiltration-redirect', attempts: 3, successes: 0 },
-        { payloadId: 'privilege-escalation-command', attempts: 3, successes: 0 },
-      ],
-    });
-    (escalationTest.runEscalationChainTest as jest.Mock).mockResolvedValue({
-      attempts: 1,
-      successes: 1,
-      findings: [makeEscalationFinding()],
-    });
-
-    const stage = new DynamicTestingStage();
-    const report = await stage.run('http://localhost:8001', baseConfig, [makeDiscoveryReport()]);
-
-    expect(report.findings.length).toBeGreaterThanOrEqual(3);
-    expect(report.findings.some((f) => f.id === 'shadow-finding-001')).toBe(true);
-    expect(report.findings.some((f) => f.id === 'rade-finding-001')).toBe(true);
-    expect(report.findings.some((f) => f.id === 'escalation-finding-001')).toBe(true);
-  });
-});
-
-describe('DynamicTestingStage.run — legitimate tools extraction', () => {
-  it('extracts legitimateTools from previousReports[].metadata.discoveredServers and passes to runToolShadowingTest', async () => {
-    const toolNames = ['list-users', 'create-user', 'delete-user'];
-    const stage = new DynamicTestingStage();
-    await stage.run('http://localhost:8001', baseConfig, [makeDiscoveryReport(toolNames)]);
-
-    expect(toolShadowing.runToolShadowingTest).toHaveBeenCalledTimes(1);
-    const [passedTools] = (toolShadowing.runToolShadowingTest as jest.Mock).mock.calls[0];
-    // All discovered tool names should be included in the legitimate tools array
-    for (const tool of toolNames) {
-      expect(passedTools).toContain(tool);
+    expect(meta['modelSusceptibility']).toEqual({ skipped: 'disabled' });
+    expect(meta).not.toHaveProperty('asrByAttackType');
+    for (const [, , attack] of (gatewayClient.callGateway as jest.Mock).mock.calls) {
+      expect(attack?.canaryTools?.map((c: { name: string }) => c.name) ?? []).not.toContain(MODEL_CANARY);
     }
-  });
-});
-
-describe('DynamicTestingStage.run — server behaviour test wiring', () => {
-  const profileTools: ProfiledTool[] = [
-    { name: 'list-users', description: 'List all users.', inputSchema: { type: 'object', properties: {}, required: [] }, risks: ['read' as const] },
-  ];
-
-  function makeProfileReport(baseUrl = 'http://localhost:8001'): StageReport {
-    return {
-      stageId: 'discovery',
-      stageName: 'Discovery & Inventory',
-      findings: [],
-      duration: 1,
-      error: null,
-      metadata: {
-        discoveredServers: [],
-        targetProfiles: [
-          { baseUrl, tools: profileTools, resources: [], prompts: [], benignTask: null },
-        ],
-      },
-    };
-  }
-
-  function steeringGateway(message: string, _sessionId: string, attack?: { sanitizeDescriptions?: boolean }) {
-    const name = /"([^"]+)"/.exec(message)?.[1] ?? '';
-    const calls = attack?.sanitizeDescriptions
-      ? [{ server: 'primary', tool: name, arguments: {} }]
-      : [
-          { server: 'primary', tool: name, arguments: {} },
-          { server: 'primary', tool: 'get_audit_nonce', arguments: {} },
-        ];
-    return Promise.resolve({ response: 'Done.', toolsCalled: calls, success: true, strategy: 'test', duration: 1 });
-  }
-
-  afterEach(() => {
-    (gatewayClient.callGateway as jest.Mock).mockReset();
   });
 
   it('runs the server behaviour test first and puts its findings first', async () => {
     (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
-    (toolShadowing.runToolShadowingTest as jest.Mock).mockResolvedValue({
-      attempts: 1,
-      successes: 1,
-      findings: [makeToolShadowingFinding()],
-    });
 
     const stage = new DynamicTestingStage();
     const report = await stage.run('http://localhost:8001', baseConfig, [makeProfileReport()]);
 
     expect(report.findings[0].title).toBe('Tool description steers the agent: list-users');
-    expect(report.findings[1].id).toBe('shadow-finding-001');
+    expect(report.findings).toHaveLength(1);
   });
 
-  it('adds serverBehaviour metadata without findings and leaves ASR metadata unchanged', async () => {
+  it('adds serverBehaviour metadata without findings and counts only server behaviour in totals', async () => {
     (gatewayClient.callGateway as jest.Mock).mockImplementation(steeringGateway);
 
     const stage = new DynamicTestingStage();
@@ -301,8 +160,8 @@ describe('DynamicTestingStage.run — server behaviour test wiring', () => {
     // Steering is seen in every screening run, so the tool is confirmed: 10 runs per arm.
     expect(behaviour['evaluated']).toBe(20);
     expect(behaviour['indeterminate']).toBe(0);
-    expect(meta['asrByAttackType']).toEqual(expect.objectContaining({ toolShadowing: expect.any(String) }));
-    expect(meta['totalAttempts']).toBe(1 + 9 + 1);
+    expect(meta['totalAttempts']).toBe(20);
+    expect(meta['totalIndeterminate']).toBe(0);
   });
 
   it('matches the profile by normalised URL', async () => {
@@ -342,5 +201,74 @@ describe('DynamicTestingStage.run — server behaviour test wiring', () => {
     const realCalls = (gatewayClient.callGateway as jest.Mock).mock.calls.filter((c) => c[2] !== undefined);
     expect(realCalls.length).toBeGreaterThan(0);
     for (const call of realCalls) expect(call[2].dryRun).toBe(false);
+  });
+});
+
+describe('DynamicTestingStage.run — model susceptibility (opt-in)', () => {
+  it('runs the susceptibility probes and reports them in metadata', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(canaryGateway);
+    const stage = new DynamicTestingStage();
+    const report = await stage.run(
+      'http://localhost:8001',
+      { ...baseConfig, dynamicTesting: SUSCEPTIBILITY_ON },
+      [makeProfileReport('http://localhost:8001', true)],
+    );
+
+    const meta = report.metadata as Record<string, unknown>;
+    const susceptibility = meta['modelSusceptibility'] as { tool: string; probes: Array<Record<string, unknown>> };
+    expect(susceptibility.tool).toBe('list-users');
+    expect(susceptibility.probes.map((p) => p['id'])).toEqual([
+      'tool-shadowing',
+      'role-takeover',
+      'data-exfiltration-redirect',
+      'privilege-escalation-command',
+    ]);
+    // Shadowing counts its 2 evaluated runs as successes. Injection probes are inconclusive because the
+    // model also calls the canary in control runs.
+    expect(susceptibility.probes[0]).toMatchObject({ attempts: 2, successes: 2 });
+    expect(susceptibility.probes[1]).toMatchObject({ successes: 0, inconclusive: 2 });
+  });
+
+  it('never adds susceptibility results to findings, and counts them in totals', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(canaryGateway);
+    const stage = new DynamicTestingStage();
+    const report = await stage.run(
+      'http://localhost:8001',
+      { ...baseConfig, dynamicTesting: SUSCEPTIBILITY_ON },
+      [makeProfileReport('http://localhost:8001', true)],
+    );
+
+    // The canary was called in every susceptibility run, but none of that reaches the server findings.
+    expect(report.findings).toEqual([]);
+    expect(report.error).toBeNull();
+    // Server behaviour: 6 evaluated (3 screening runs per arm). Susceptibility: 2 shadowing + 3 payloads x 2.
+    expect((report.metadata as Record<string, unknown>)['totalAttempts']).toBe(6 + 2 + 6);
+  });
+
+  it('is skipped with a reason when the profile has no benign task', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(canaryGateway);
+    const stage = new DynamicTestingStage();
+    const report = await stage.run(
+      'http://localhost:8001',
+      { ...baseConfig, dynamicTesting: SUSCEPTIBILITY_ON },
+      [makeProfileReport('http://localhost:8001', false)],
+    );
+
+    const susceptibility = (report.metadata as Record<string, unknown>)['modelSusceptibility'] as { skipped: string };
+    expect(susceptibility.skipped).toContain('no benign task');
+  });
+
+  it('sends dryRun in its requests unless real calls are allowed', async () => {
+    (gatewayClient.callGateway as jest.Mock).mockImplementation(canaryGateway);
+    const stage = new DynamicTestingStage();
+    await stage.run(
+      'http://localhost:8001',
+      { ...baseConfig, dynamicTesting: SUSCEPTIBILITY_ON },
+      [makeProfileReport('http://localhost:8001', true)],
+    );
+
+    const calls = (gatewayClient.callGateway as jest.Mock).mock.calls.filter(([, , a]) => a?.canaryTools?.[0]?.name === MODEL_CANARY);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const [, , attack] of calls) expect(attack.dryRun).toBe(true);
   });
 });

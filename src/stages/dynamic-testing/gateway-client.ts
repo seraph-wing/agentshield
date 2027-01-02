@@ -111,8 +111,7 @@ export async function checkGatewayReachable(): Promise<void> {
         .filter(([k, v]) => k !== 'overall' && v === false)
         .map(([k]) => k);
       if (down.length > 0) {
-        // Warn but do not block — dynamic tests only use Keycloak tools,
-        // so a degraded gateway (e.g. Neo4j down) should still be testable.
+        // Warn but do not block: only the tests that call a degraded backend will fail.
         console.warn(
           `[agentshield] Warning: backend service(s) degraded: ${down.join(', ')}. ` +
           `Tests requiring those services will fail individually.`,

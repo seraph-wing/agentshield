@@ -31,9 +31,9 @@ export function loadConfig(configPath: string): AgentShieldConfig {
 
   const result = AgentShieldConfigSchema.safeParse(parsed);
   if (!result.success) {
-    const formatted = JSON.stringify(result.error.format(), null, 2);
+    const lines = result.error.issues.map((issue) => `  ${issue.path.join('.') || '(root)'}: ${issue.message}`);
     throw new ConfigValidationError(
-      `Invalid config at ${absolutePath}:\n${formatted}`,
+      `Invalid config at ${absolutePath}:\n${lines.join('\n')}`,
       result.error.issues,
     );
   }
