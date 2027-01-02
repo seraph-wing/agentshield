@@ -121,8 +121,8 @@ HTTP 400 `{ "error": "..." }`.
   by: `server-behaviour-test.ts` looks for calls other than the requested tool, and
   `model-susceptibility.ts` looks for calls to its canary tools. `.arguments` is populated
   for fidelity, but nothing currently reads it.
-- **`response`** text is only read to recognise gateway failures. A run is never judged by
-  what the model said.
+- **`response`** text is only read to spot an empty reply. Failures are signalled by
+  `success: false`, and a run is never judged by what the model said.
 - **`strategy`** and **`duration`** are populated for completeness/diagnostics but are
   **not read by any of the dynamic tests or the classifier** — cosmetic fields.
 

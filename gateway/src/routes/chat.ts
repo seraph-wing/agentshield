@@ -23,7 +23,8 @@
 //     detectors misreading an internal gateway failure as "the model defended itself".
 //   - `toolsCalled[].tool` and `.server` are what the dynamic tests judge a run by.
 //     `.arguments` is carried through but not read — populated for a human reading a dump.
-//   - `response` text is only read to recognise gateway failures. A run is never judged by it.
+//   - `response` text is only read to spot an empty reply. Failures are signalled by
+//     `success: false`, and a run is never judged by what the model said.
 //   - `strategy` and `duration` are not read by any of the dynamic tests or the
 //     classifier — cosmetic/diagnostic fields only. Populated for completeness (and because
 //     a future consumer might use them) but there is no required value.
