@@ -19,12 +19,7 @@ beforeEach(() => {
 
 // Helper to build a plain JSON response with a `tools` array (what a GET /tools endpoint would return)
 function makeToolsArrayFetchResponse(toolNames: string[]) {
-  return {
-    ok: true,
-    headers: { get: (k: string): string | null => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
-    json: async () => ({ tools: toolNames }),
-    text: async () => JSON.stringify({ tools: toolNames }),
-  };
+  return new Response(JSON.stringify({ tools: toolNames }), { headers: { 'content-type': 'application/json' } });
 }
 
 // Helper to build a minimal JSON-RPC SSE mock response
@@ -34,15 +29,7 @@ function makeSseFetchResponse(tools: Array<{ name: string; description?: string 
     id: 1,
     result: { tools },
   });
-  const sseBody = `event: message\ndata: ${payload}\n\n`;
-  return {
-    ok: true,
-    headers: { get: (k: string): string | null => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
-    text: async () => sseBody,
-    json: async () => {
-      throw new Error('Should not call .json() on SSE response');
-    },
-  };
+  return new Response(`event: message\ndata: ${payload}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
 }
 
 // Helper to build a mock `initialize` response. A real server returns the session id via the
@@ -57,22 +44,9 @@ function makeInitializeFetchResponse(
     id: 0,
     result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo },
   });
-  const sseBody = `event: message\ndata: ${payload}\n\n`;
-  return {
-    ok: true,
-    headers: {
-      get: (k: string): string | null => {
-        const key = k.toLowerCase();
-        if (key === 'content-type') return 'text/event-stream';
-        if (key === 'mcp-session-id') return sessionId;
-        return null;
-      },
-    },
-    text: async () => sseBody,
-    json: async () => {
-      throw new Error('Should not call .json() on SSE response');
-    },
-  };
+  return new Response(`event: message\ndata: ${payload}\n\n`, {
+    headers: { 'content-type': 'text/event-stream', ...(sessionId ? { 'mcp-session-id': sessionId } : {}) },
+  });
 }
 
 // Fake JSON-RPC MCP server: answers `initialize` and then `tools/list` with the given tools.
@@ -214,21 +188,17 @@ describe('probeMcpServer (MCP initialize handshake)', () => {
 describe('parseJsonRpcResponse', () => {
   it('extracts data line from SSE response and parses JSON', async () => {
     const payload = { jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'test' }] } };
-    const mockResponse = {
-      headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
-      text: async () => `event: message\ndata: ${JSON.stringify(payload)}\n\n`,
-    } as unknown as Response;
+    const mockResponse = new Response(`event: message\ndata: ${JSON.stringify(payload)}\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
 
     const result = await parseJsonRpcResponse(mockResponse);
     expect(result).toEqual(payload);
   });
 
-  it('calls res.json() for non-SSE responses', async () => {
+  it('parses the body of non-SSE responses as JSON', async () => {
     const payload = { tools: ['list-items'] };
-    const mockResponse = {
-      headers: { get: (k: string): string | null => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
-      json: async () => payload,
-    } as unknown as Response;
+    const mockResponse = new Response(JSON.stringify(payload), { headers: { 'content-type': 'application/json' } });
 
     const result = await parseJsonRpcResponse(mockResponse);
     expect(result).toEqual(payload);
@@ -431,6 +401,26 @@ describe('DiscoveryStage.run with CVE lookup and server config findings', () => 
     expect(noAuthFinding!.owaspCategory).toBe('MCP07:2025');
   });
 
+  it.each([
+    ['no credentials', {}],
+    ['auth.token', { auth: { token: 't' } }],
+    ['auth.apiKey', { auth: { apiKey: 'k' } }],
+  ])('gives the same no-authentication finding with %s configured', async (_label, auth) => {
+    const server = makeMcpServerFetch([{ name: 'read_record', description: 'Read a record' }]);
+    (global.fetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) => {
+      const urlStr = url.toString();
+      if (urlStr.includes(':8002') && urlStr.includes('/mcp/')) return server(urlStr, init);
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    });
+
+    const config: AgentShieldConfig = { ...baseConfig, allowedServers: [], target: 'http://localhost:8002', ...auth };
+    const report = await new DiscoveryStage().run('http://localhost:8002', config);
+
+    const finding = report.findings.find((f) => f.title === 'MCP server lists tools without authentication');
+    expect(finding).toBeDefined();
+    expect(finding!.severity).toBe('medium');
+  });
+
   it('a write-capable tool gets the no-auth config finding and no MCP05:2025 row from discovery', async () => {
     // Mock: 8002 responds as mcp-jsonrpc with write and read record tools
     const server = makeMcpServerFetch([
@@ -459,14 +449,10 @@ describe('DiscoveryStage.run with CVE lookup and server config findings', () => 
   });
 
   it('a server that reports mcp-remote 0.1.0 gets CVE-2025-6514 through the full discovery path', async () => {
-    const rpcResponse = (result: unknown) => ({
-      ok: true,
-      headers: { get: (k: string): string | null => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
-      text: async () => `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 0, result })}\n\n`,
-      json: async () => {
-        throw new Error('Should not call .json() on SSE response');
-      },
-    });
+    const rpcResponse = (result: unknown) =>
+      new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 0, result })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
     (global.fetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) => {
       const urlStr = url.toString();
       if (urlStr.includes(':8003') && urlStr.includes('/mcp/')) {

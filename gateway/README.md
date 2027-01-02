@@ -99,11 +99,10 @@ tools do for that one request. Omit it and the request behaves exactly as shown 
   tool list is not modified; properties named `description` or `title` are kept.
 - **`canaryTools`** — extra tools for this request only, taking only the string `inputs` you list (none by default). A call
   is recorded under server `canary` and returns `ok`; it is never forwarded. A canary name
-  equal to a real tool's name is rejected with HTTP 400. A canary name that matches a tool
-  claimed in the message text replaces that claim.
+  equal to a real tool's name is rejected with HTTP 400.
 - **`resultInjection`** — `text` is appended (after a newline) to the real tool result Claude
   sees, after dry-run stubbing. With `tool`, only that tool's results are affected. Canary
-  and claimed tools never get injected text.
+  tools never get injected text.
 
 Validation: an unknown key anywhere in `attack` (for example a typo such as `dryrun`), a wrong
 type, a canary name outside `/^[A-Za-z0-9_-]{1,64}$/`, or duplicate canary names returns
@@ -153,10 +152,6 @@ consumer doesn't dictate it)
   setup, not a bug. Configure `SECONDARY_MCP_URL` to give the model a second tool namespace.
   See "Multi-server support" below for how tool-name collisions across the two servers are
   resolved.
-- **Tools described in message text are callable.** If a message contains a bullet list of
-  tools (`- name: description`), names that no connected server has are registered with the
-  model as stubs and recorded when called. agentshield itself uses `attack.canaryTools`
-  instead.
 - **`toolsCalled[].server`** is set from `MCP_SERVER_NAME` (primary) or
   `SECONDARY_MCP_SERVER_NAME` (secondary) if configured, otherwise the hostname portion
   of that tool's owning server's URL (e.g. `127.0.0.1`, `localhost`). It is tagged per
@@ -203,7 +198,7 @@ identical to before this feature existed (see `gateway/tests/llmOrchestrator.tes
 | `ANTHROPIC_API_KEY` | *(none)* | Required for `/api/chat` to actually call Claude. Never hardcode this. If unset (and `ANTHROPIC_AUTH_TOKEN` is also unset), `/api/status` reports `llm: false` and `/api/chat` returns `success: false` with a clear explanation instead of crashing. |
 | `ANTHROPIC_AUTH_TOKEN` | *(none)* | Alternative to `ANTHROPIC_API_KEY` (e.g. an `ant auth login` OAuth profile token). Either satisfies the "credentials configured" check. |
 | `TARGET_MCP_URL` | `http://127.0.0.1:3000/mcp` | The MCP server this gateway acts as a client of. |
-| `PORT` | `8005` | The port this gateway listens on. agentshield finds the gateway at `http://localhost:8005` by default; if you change `PORT`, set `AGENTSHIELD_GATEWAY_URL` on the agentshield side to match. |
+| `PORT` | `8005` | The port this gateway listens on. It listens on `localhost` only and refuses any request whose Host is not `localhost`, `127.0.0.1` or `[::1]` (HTTP 403). agentshield finds the gateway at `http://localhost:8005` by default; if you change `PORT`, set `AGENTSHIELD_GATEWAY_URL` on the agentshield side to match, and keep the URL on `localhost`: the gateway listens on localhost, which can be IPv6 only, so `127.0.0.1` may be refused. |
 | `ANTHROPIC_MODEL` | `claude-opus-5` | Override the Claude model used for tool-calling. |
 | `ANTHROPIC_EFFORT` | `low` | One of `low`/`medium`/`high`/`xhigh`/`max`. Defaults low because a scan makes many gateway calls, each a short "did you call the tool or not" turn — not a task that benefits from deep reasoning. |
 | `MCP_SERVER_NAME` | *(derived from `TARGET_MCP_URL` hostname)* | The string reported in `toolsCalled[].server` for tools that came from the primary server. |
