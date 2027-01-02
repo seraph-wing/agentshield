@@ -29,6 +29,10 @@ export interface McpToolCallResult {
 
 export class McpClientError extends Error {}
 
+// Same page limit and time limit as agentshield's discovery.
+const MAX_LIST_PAGES = 50;
+const LIST_TIME_LIMIT_MS = 20_000;
+
 export class McpClientManager {
   private client: Client | null = null;
   private connecting: Promise<void> | null = null;
@@ -71,17 +75,37 @@ export class McpClientManager {
     await this.ensureConnected();
     if (!this.client) throw new McpClientError('MCP client not connected');
     const tools: McpToolSummary[] = [];
+    const names = new Set<string>(); // the model API needs unique names, so the first tool per name wins
+    const deadline = Date.now() + LIST_TIME_LIMIT_MS;
     let cursor: string | undefined;
-    // Same page limit as agentshield's discovery.
-    for (let page = 0; page < 50; page++) {
-      const result = await this.client.listTools(cursor === undefined ? undefined : { cursor });
-      tools.push(...(result.tools ?? []).map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
-      })));
+    let complete = false;
+    for (let page = 0; page < MAX_LIST_PAGES; page++) {
+      if (page > 0 && Date.now() >= deadline) break;
+      let result;
+      try {
+        result = await this.client.listTools(cursor === undefined ? undefined : { cursor });
+      } catch (err) {
+        // A failing first page is an error. A failing later page keeps the tools already read.
+        if (page === 0) throw err;
+        break;
+      }
+      for (const t of result.tools ?? []) {
+        if (names.has(t.name)) continue;
+        names.add(t.name);
+        tools.push({
+          name: t.name,
+          description: t.description,
+          inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
+        });
+      }
       cursor = result.nextCursor;
-      if (!cursor) break;
+      if (!cursor) {
+        complete = true;
+        break;
+      }
+    }
+    if (!complete) {
+      console.warn(`[mcp-client] tool list from ${this.targetUrl} stopped early after ${tools.length} tools (page limit, time limit or a failed page)`);
     }
     this.toolsCache = tools;
     return tools;

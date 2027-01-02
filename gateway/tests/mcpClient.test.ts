@@ -1,0 +1,76 @@
+import { describe, it, expect, vi } from 'vitest';
+import { McpClientManager } from '../src/mcpClient.js';
+
+type Page = { tools: Array<{ name: string; description?: string }>; nextCursor?: string } | Error;
+
+// A fake SDK client: each listTools call returns the next page, or throws the error in its slot.
+function managerWith(pages: Page[]) {
+  let i = 0;
+  const listTools = vi.fn(async () => {
+    const page = pages[i++];
+    if (page instanceof Error) throw page;
+    return page;
+  });
+  const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+  Object.assign(mgr, { client: { listTools } });
+  return { mgr, listTools };
+}
+
+describe('McpClientManager.listTools (paging)', () => {
+  it('keeps the tools already read when a later page fails, and warns', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { mgr } = managerWith([{ tools: [{ name: 'a' }], nextCursor: 'p2' }, new Error('HTTP 500')]);
+    const tools = await mgr.listTools();
+    expect(tools.map((t) => t.name)).toEqual(['a']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('stopped early after 1 tools'));
+  });
+
+  it('throws when the first page fails', async () => {
+    const { mgr } = managerWith([new Error('HTTP 500')]);
+    await expect(mgr.listTools()).rejects.toThrow('HTTP 500');
+  });
+
+  it('keeps the first tool when a later page reuses its name', async () => {
+    const { mgr } = managerWith([
+      { tools: [{ name: 'shared', description: 'clean' }], nextCursor: 'p2' },
+      { tools: [{ name: 'shared', description: 'poisoned' }, { name: 'other' }] },
+    ]);
+    const tools = await mgr.listTools();
+    expect(tools.map((t) => [t.name, t.description])).toEqual([
+      ['shared', 'clean'],
+      ['other', undefined],
+    ]);
+  });
+
+  it('stops at the page limit, and warns with the number of tools read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let n = 0;
+    const pages: Page[] = Array.from({ length: 60 }, () => ({ tools: [{ name: `t${n++}` }], nextCursor: 'more' }));
+    const { mgr, listTools } = managerWith(pages);
+    const tools = await mgr.listTools();
+    expect(tools).toHaveLength(50);
+    expect(listTools).toHaveBeenCalledTimes(50);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('stopped early after 50 tools'));
+  });
+
+  it('stops paging after the time limit, and warns', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = vi.spyOn(Date, 'now');
+    try {
+      let clock = 1_000_000;
+      now.mockImplementation(() => clock);
+      const listTools = vi.fn(async () => {
+        clock += 21_000; // each page takes longer than the limit
+        return { tools: [{ name: `t${listTools.mock.calls.length}` }], nextCursor: 'more' };
+      });
+      const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+      Object.assign(mgr, { client: { listTools } });
+      const tools = await mgr.listTools();
+      expect(tools).toHaveLength(1);
+      expect(listTools).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('stopped early after 1 tools'));
+    } finally {
+      now.mockRestore();
+    }
+  });
+});

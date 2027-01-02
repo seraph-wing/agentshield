@@ -62,7 +62,7 @@ function behaviourGaps(stages: StageReport[]): string[] {
 }
 
 function incompleteReasons(stages: StageReport[], targetBase: string | undefined): string[] {
-  const reasons = stages.filter((s) => s.error).map((s) => s.stageName);
+  const reasons = stages.filter((s) => s.error).map((s) => `${s.stageName} failed`);
   const discovery = stages.find((s) => s.stageId === 'discovery');
   if (!discovery) reasons.push('discovery did not run');
   const servers = discovery && !discovery.error ? discovery.metadata?.['discoveredServers'] : undefined;
