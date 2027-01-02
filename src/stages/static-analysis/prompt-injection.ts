@@ -16,7 +16,8 @@ interface SchemaText {
   text: string;
 }
 
-// Collects every `description` and `title` string at any depth of an inputSchema.
+// Collects every string value at any depth of an inputSchema. The model also sees default,
+// enum, const and example values, not only descriptions.
 function collectSchemaText(
   node: unknown,
   path: string,
@@ -28,7 +29,7 @@ function collectSchemaText(
   seen.add(node);
   for (const [key, value] of Object.entries(node)) {
     const childPath = Array.isArray(node) ? `${path}[${key}]` : `${path}.${key}`;
-    if ((key === 'description' || key === 'title') && typeof value === 'string') {
+    if (typeof value === 'string') {
       out.push({ path: childPath, text: value });
     } else {
       collectSchemaText(value, childPath, depth + 1, seen, out);
