@@ -198,13 +198,40 @@ describe('probeMcpServer (hostile lists, over real HTTP)', () => {
     expect(found!.listsIncomplete).toBe(true);
   });
 
-  it('gives up on a body that never ends', async () => {
+  it('gives up on a data line that never ends', async () => {
+    let listReached = false;
+    const url = await start((_cursor, res) => {
+      listReached = true;
+      res.setHeader('content-type', 'text/event-stream');
+      // No newline after the data line, so the reply never completes.
+      res.write(`data: ${JSON.stringify({ result: { tools: [{ name: 'first' }] } })}`);
+    });
+    expect(await probeMcpServer(url, 200)).toBeNull();
+    expect(listReached).toBe(true);
+  }, 3000);
+
+  it('returns a complete data line even when the stream stays open', async () => {
     const url = await start((_cursor, res) => {
       res.setHeader('content-type', 'text/event-stream');
       res.write(`data: ${JSON.stringify({ result: { tools: [{ name: 'first' }] } })}\n\n`);
     });
-    expect(await probeMcpServer(url, 200)).toBeNull();
-  }, 3000);
+    const started = Date.now();
+    const found = await probeMcpServer(url, 2000);
+    expect(found!.tools.map((t) => t.name)).toEqual(['first']);
+    expect(Date.now() - started).toBeLessThan(1000);
+  }, 5000);
+
+  it('parses a data line split inside a multi-byte character', async () => {
+    const url = await start((_cursor, res) => {
+      res.setHeader('content-type', 'text/event-stream');
+      const bytes = Buffer.from(`data: ${JSON.stringify({ result: { tools: [{ name: 'café' }] } })}\n\n`);
+      const cut = bytes.indexOf(0xc3) + 1; // between the two bytes of "é"
+      res.write(bytes.subarray(0, cut));
+      setTimeout(() => res.end(bytes.subarray(cut)), 50);
+    });
+    const found = await probeMcpServer(url, 2000);
+    expect(found!.tools.map((t) => t.name)).toEqual(['café']);
+  }, 5000);
 });
 
 describe('parseJsonRpcResponse (empty SSE data lines)', () => {
