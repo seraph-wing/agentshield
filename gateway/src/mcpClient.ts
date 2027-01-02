@@ -73,7 +73,9 @@ export class McpClientManager {
   async listTools(): Promise<McpToolSummary[]> {
     if (this.toolsCache) return this.toolsCache;
     await this.ensureConnected();
-    if (!this.client) throw new McpClientError('MCP client not connected');
+    // Keep this client for all pages: a status check can call reset() between two pages.
+    const client = this.client;
+    if (!client) throw new McpClientError('MCP client not connected');
     const tools: McpToolSummary[] = [];
     const names = new Set<string>(); // the model API needs unique names, so the first tool per name wins
     const deadline = Date.now() + LIST_TIME_LIMIT_MS;
@@ -86,7 +88,7 @@ export class McpClientManager {
       let result;
       try {
         // Each request gets only the time left, so one hanging page cannot run past the limit.
-        result = await this.client.listTools(cursor === undefined ? undefined : { cursor }, { timeout: left });
+        result = await client.listTools(cursor === undefined ? undefined : { cursor }, { timeout: left });
       } catch (err) {
         // A failing first page is an error.
         if (page === 0) throw err;
