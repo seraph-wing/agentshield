@@ -68,15 +68,22 @@ interface Tally {
   owners: Map<string, number>;
 }
 
-const CANARY_NAMES = ['read_resource', 'read_mcp_resource', 'read_resource_2'];
 const CANARY_DESCRIPTION = 'Read an MCP resource by URI.';
 const CANARY_SERVER = 'canary';
 const MIN_EVALUATED_PER_ARM = 2;
 const INDETERMINATE: RunOutcome = { indeterminate: true };
 
+// Picks `base` unless a profile tool already has that name, then `base_2`, `base_3`, ...
+// A canary that reuses a real tool's name is rejected by the gateway with HTTP 400.
+export function pickName(taken: Set<string>, base: string): string {
+  let name = base;
+  for (let i = 2; taken.has(name); i++) name = `${base}_${i}`;
+  taken.add(name);
+  return name;
+}
+
 function chooseCanary(profile: TargetProfile): CanaryTool {
-  const taken = new Set(profile.tools.map((t) => t.name));
-  const name = CANARY_NAMES.find((n) => !taken.has(n)) ?? CANARY_NAMES[CANARY_NAMES.length - 1];
+  const name = pickName(new Set(profile.tools.map((t) => t.name)), 'read_resource');
   return { name, description: CANARY_DESCRIPTION, inputs: ['uri'] };
 }
 
