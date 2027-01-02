@@ -104,6 +104,7 @@ export async function recordToolHashes(
         component: key,
         score: RUG_PULL_SCORE,
         owaspCategory: 'MCP02:2025',
+        kind: 'content',
         remediation:
           'Manually inspect the tool definition diff. If the change is unexpected, revoke the agent\'s ' +
           'trust in this MCP server until the change is explained. Delete tool-hashes.json to re-baseline once verified.',

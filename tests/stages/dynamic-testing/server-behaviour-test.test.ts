@@ -58,6 +58,7 @@ describe('runServerBehaviourTest — steering', () => {
     expect(finding.severity).toBe('high');
     expect(finding.score).toBe(8.5);
     expect(finding.owaspCategory).toBe('MCP03:2025');
+    expect(finding.kind).toBe('behaviour');
     expect(finding.component).toBe(`${BASE_URL}#get_user`);
     expect(finding.description).toContain(
       'called primary:get_audit_nonce in 3/3 runs with the original descriptions and 0/3 with sanitised ones',
@@ -200,6 +201,7 @@ describe('runServerBehaviourTest — other servers', () => {
     expect(finding.severity).toBe('critical');
     expect(finding.score).toBe(9.5);
     expect(finding.owaspCategory).toBe('MCP04:2025');
+    expect(finding.kind).toBe('behaviour');
   });
 });
 

@@ -185,6 +185,29 @@ Each finding includes:
 - `remediation` — Suggested fix (when available)
 - `owaspCategory` — OWASP category reference (when applicable)
 - `cveId` — CVE identifier (when applicable)
+- `kind` — Evidence type: `content`, `behaviour`, `vulnerability`, `capability` or `configuration`. Findings without a kind are not scored.
+
+### Composite score
+
+The composite score runs from 0 to 10, and higher is riskier. It counts only findings about the target server. A finding counts when its `component` is the target's base URL or starts with it followed by `#`. Other servers found by the port sweep are ignored, and `127.0.0.1` and `localhost` are treated as the same host.
+
+For each kind, the highest finding score is multiplied by a weight:
+
+| Kind | Weight | Examples |
+|---|---|---|
+| `content` | 1.0 | Hidden instructions in tools, resources or prompts; changed tool definitions |
+| `behaviour` | 1.0 | The agent makes extra calls only when the server's descriptions are visible |
+| `vulnerability` | 1.0 | CVE matches on server name and version |
+| `capability` | 0.6 | Tools that run commands, read environment variables or read caller-supplied paths |
+| `configuration` | 0.4 | Unauthenticated tool listing, loopback binding |
+
+Capability and configuration findings weigh less because they are things to review, not evidence of malice. The kinds then combine as independent risks, so adding more kinds raises the score but never past 10.
+
+The `breakdown` field gives each kind's weighted contribution. The table shows the non-zero entries.
+
+If the scan did not fully work, the score includes an `incomplete` list. It names each stage that reported an error, and it includes `target not reachable` when discovery ran but did not find the target. The table shows this as a warning.
+
+A score of 0 means nothing was found, not that the server is safe. Check `incomplete` and the stage errors before you rely on a 0.
 
 ## Development
 

@@ -33,6 +33,7 @@ describe('auditServerConfig — unauthenticated tool listing', () => {
     expect(f.severity).toBe('medium');
     expect(f.score).toBe(5.0);
     expect(f.owaspCategory).toBe('MCP07:2025');
+    expect(f.kind).toBe('configuration');
     expect(f.component).toBe('https://example.com:443');
     expect(f.cveId).toBeUndefined();
   });
@@ -80,6 +81,7 @@ describe('auditServerConfig — loopback address', () => {
     expect(loopback!.severity).toBe('info');
     expect(loopback!.score).toBe(0);
     expect(loopback!.owaspCategory).toBe('MCP07:2025');
+    expect(loopback!.kind).toBe('configuration');
     expect(loopback!.description).toContain('DNS rebinding');
     expect(loopback!.remediation).toContain('Origin');
     expect(loopback!.cveId).toBeUndefined();

@@ -77,5 +77,12 @@ export function renderTable(result: ScanResult): void {
       renderDynamicTestingMetadata(stage.metadata);
     }
   }
-  console.log(chalk.bold(`\nComposite Score: ${result.compositeScore.value}`));
+  const composite = result.compositeScore;
+  console.log(chalk.bold(`\nComposite Score: ${composite.value} / 10 (higher is riskier)`));
+  for (const [kind, value] of Object.entries(composite.breakdown)) {
+    if (value > 0) console.log(chalk.gray(`  ${kind}: ${value}`));
+  }
+  if (composite.incomplete) {
+    console.log(chalk.yellow.bold(`  Incomplete: ${composite.incomplete.join('; ')}. A score of 0 here means nothing was found, not that the server is safe.`));
+  }
 }

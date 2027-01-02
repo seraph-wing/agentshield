@@ -32,6 +32,7 @@ export function auditServerConfig(servers: DiscoveredServer[], config: AgentShie
         component: server.baseUrl,
         score: 5.0,
         owaspCategory: 'MCP07:2025',
+        kind: 'configuration',
         remediation:
           'Require authentication (Bearer token or mTLS) on the MCP endpoint before serving tools/list.',
       });
@@ -47,6 +48,7 @@ export function auditServerConfig(servers: DiscoveredServer[], config: AgentShie
         component: server.baseUrl,
         score: 0,
         owaspCategory: 'MCP07:2025',
+        kind: 'configuration',
         remediation:
           'Validate the Origin header on every request and reject origins you do not expect.',
       });

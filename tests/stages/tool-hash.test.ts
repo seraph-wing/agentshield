@@ -42,6 +42,7 @@ describe("recordToolHashes — first scan (D-15)", () => {
     expect(findings[0].severity).toBe('info');
     expect(findings[0].owaspCategory).toBe('MCP03:2025');
     expect(findings[0].score).toBe(0);
+    expect(findings[0].kind).toBeUndefined();
     expect(findings[0].component).toBe('http://server-a');
     expect(findings[0].title.toLowerCase()).toContain('baseline');
   });
@@ -91,6 +92,7 @@ describe("recordToolHashes — re-scan with changed description (D-16)", () => {
     const rugPullFinding = highFindings[0];
     expect(rugPullFinding.score).toBe(8.0);
     expect(rugPullFinding.owaspCategory).toBe('MCP02:2025');
+    expect(rugPullFinding.kind).toBe('content');
     expect(rugPullFinding.component).toBe('http://server-a#list-users');
     expect(rugPullFinding.title.toLowerCase()).toContain('rug-pull');
   });

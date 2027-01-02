@@ -28,6 +28,7 @@ describe('scanToolCapabilities — execute', () => {
     expect(findings[0].severity).toBe('high');
     expect(findings[0].score).toBe(8.0);
     expect(findings[0].owaspCategory).toBe('MCP05:2025');
+    expect(findings[0].kind).toBe('capability');
     expect(findings[0].component).toBe('http://server-a.example.com:8001#run_query');
   });
 

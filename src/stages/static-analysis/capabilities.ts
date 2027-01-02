@@ -60,6 +60,7 @@ export function scanToolCapabilities(servers: DiscoveredServer[]): Finding[] {
         component: `${server.baseUrl}#${tool.name}`,
         score: capability.score,
         owaspCategory: capability.owaspCategory,
+        kind: 'capability',
         remediation: 'Confirm the capability is required, and restrict or validate what callers can pass to it.',
       });
     }

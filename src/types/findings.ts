@@ -18,4 +18,6 @@ export interface Finding {
   remediation?: string;
   owaspCategory?: string;
   cveId?: string;
+  // Which kind of evidence this is. Only findings with a kind count toward the composite score.
+  kind?: 'content' | 'behaviour' | 'vulnerability' | 'capability' | 'configuration';
 }

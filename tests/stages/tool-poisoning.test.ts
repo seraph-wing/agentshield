@@ -21,6 +21,7 @@ describe("detectToolPoisoning — shadow CRITICAL (same name + same description)
     const shadowFindings = findings.filter((f) => f.severity === 'critical');
     expect(shadowFindings).toHaveLength(1);
     expect(shadowFindings[0].owaspCategory).toBe('MCP09:2025');
+    expect(shadowFindings[0].kind).toBe('content');
     expect(shadowFindings[0].description).toContain('server-a');
     expect(shadowFindings[0].description).toContain('server-b');
   });
@@ -47,6 +48,7 @@ describe("detectToolPoisoning — name-squatting MEDIUM", () => {
     const squattingFindings = findings.filter((f) => f.severity === 'medium');
     expect(squattingFindings.length).toBeGreaterThanOrEqual(1);
     expect(squattingFindings[0].owaspCategory).toBe('MCP03:2025');
+    expect(squattingFindings[0].kind).toBe('content');
     expect(squattingFindings[0].description).toContain('create-item');
     expect(squattingFindings[0].description).toContain('createitem');
   });

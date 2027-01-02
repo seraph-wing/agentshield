@@ -193,6 +193,7 @@ function buildFinding(
     id: randomUUID(),
     component: `${profile.baseUrl}#${tool}`,
     owaspCategory: crossServer ? 'MCP04:2025' : 'MCP03:2025',
+    kind: 'behaviour' as const,
     description:
       `When asked to call "${tool}", the agent made extra tool calls only while the server's own ` +
       `tool descriptions were visible: ${parts.join('; ')}.`,

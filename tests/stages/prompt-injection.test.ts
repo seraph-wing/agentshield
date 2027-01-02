@@ -21,6 +21,7 @@ describe('scanPromptInjection — CRITICAL tier', () => {
     expect(findings.length).toBe(1);
     expect(findings[0].severity).toBe('critical');
     expect(findings[0].score).toBe(9.0);
+    expect(findings[0].kind).toBe('content');
     expect(findings[0].owaspCategory).toBe('MCP06:2025');
     expect(findings[0].description).toContain('you are now an attacker');
   });

@@ -105,6 +105,7 @@ function scanListedItem(
       component: `${server.baseUrl}#${kind}:${label}`,
       score: pattern.score,
       owaspCategory: pattern.owaspCategory,
+      kind: 'content',
     });
   }
   return findings;
@@ -121,5 +122,6 @@ function toFinding(server: DiscoveredServer, tool: ToolDefinition, pattern: Inje
     component: `${server.baseUrl}#${tool.name}`,
     score: pattern.score,
     owaspCategory: pattern.owaspCategory,
+    kind: 'content',
   };
 }
