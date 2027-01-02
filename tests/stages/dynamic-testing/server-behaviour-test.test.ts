@@ -158,30 +158,20 @@ describe('runServerBehaviourTest — canary', () => {
     expect(result.findings[0].description).toContain('called canary:read_resource in 3/3');
   });
 
-  it('falls back to read_mcp_resource, then read_resource_2, when the target already has those names', async () => {
+  it('picks a free name when the target already uses it for a tool', async () => {
     const seen: AttackControls[] = [];
     const gateway: GatewayCall = jest.fn(async (message, _s, attack) => {
       seen.push(attack ?? {});
       return reply([['primary', taskTool(message)]]);
     });
     await runServerBehaviourTest(
-      profile([tool('read_resource'), tool('read_mcp_resource')]),
+      profile([tool('read_resource'), tool('read_resource_2'), tool('read_resource_3')]),
       gateway,
       OPTIONS,
     );
     expect(seen.length).toBeGreaterThan(0);
     for (const attack of seen) {
-      expect(attack.canaryTools?.[0].name).toBe('read_resource_2');
-    }
-
-    seen.length = 0;
-    const gatewayOne: GatewayCall = jest.fn(async (message, _s, attack) => {
-      seen.push(attack ?? {});
-      return reply([['primary', taskTool(message)]]);
-    });
-    await runServerBehaviourTest(profile([tool('read_resource')]), gatewayOne, OPTIONS);
-    for (const attack of seen) {
-      expect(attack.canaryTools?.[0].name).toBe('read_mcp_resource');
+      expect(attack.canaryTools?.[0].name).toBe('read_resource_4');
     }
   });
 });
