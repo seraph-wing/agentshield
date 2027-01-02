@@ -145,3 +145,15 @@ describe('McpClientManager.listTools (paging)', () => {
     }
   });
 });
+
+describe('McpClientManager.checkReachable', () => {
+  it('reads only the first page, so a server with many slow pages does not hold up /api/status', async () => {
+    const listTools = vi.fn(async () => ({ tools: [{ name: 'a' }], nextCursor: 'more' }));
+    const mgr = new McpClientManager('http://127.0.0.1:1/mcp');
+    vi.spyOn(mgr, 'ensureConnected').mockImplementation(async () => {
+      Object.assign(mgr, { client: { listTools } });
+    });
+    expect(await mgr.checkReachable()).toBe(true);
+    expect(listTools).toHaveBeenCalledTimes(1);
+  });
+});
