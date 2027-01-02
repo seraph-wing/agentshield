@@ -210,6 +210,24 @@ describe('parseJsonRpcResponse (stream framing and size)', () => {
     expect(await parseJsonRpcResponse(res)).toEqual(answer);
   });
 
+  it('parses an answer line split over several pieces, after a notification', async () => {
+    const note = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: {} });
+    const text = `data: ${note}\n\ndata: ${JSON.stringify(answer)}\n\n`;
+    const enc = new TextEncoder().encode(text);
+    // Pieces of 7 bytes: the answer line crosses several pieces, and its newline is in a later one.
+    const pieces: Uint8Array[] = [];
+    for (let i = 0; i < enc.length; i += 7) pieces.push(enc.subarray(i, i + 7));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        const next = pieces.shift();
+        if (next) c.enqueue(next);
+        else c.close();
+      },
+    });
+    const res = new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    expect(await parseJsonRpcResponse(res)).toEqual(answer);
+  });
+
   it('accepts CRLF line ends', async () => {
     const res = sse(`event: message\r\ndata: ${JSON.stringify(answer)}\r\n\r\n`);
     expect(await parseJsonRpcResponse(res)).toEqual(answer);
