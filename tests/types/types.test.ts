@@ -10,7 +10,7 @@ describe('AgentShield types', () => {
       title: 'Hardcoded credential in config',
       description: 'API key found in plain text',
       severity: 'high',
-      component: 'keycloak-mcp-server',
+      component: 'example-mcp-server',
       score: 7.5,
       remediation: 'Move to env var',
       owaspCategory: 'MCP-A02',

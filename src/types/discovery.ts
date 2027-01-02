@@ -17,7 +17,7 @@ export interface PromptSummary {
 }
 
 export interface TransportConfig {
-  protocol: 'mcp-jsonrpc' | 'rest-keycloak' | 'unknown';
+  protocol: 'mcp-jsonrpc';
   endpoint: string;
   supportsSSE: boolean;
   sessionManagement: boolean;
@@ -30,7 +30,6 @@ export interface DiscoveredServer {
   transport: TransportConfig['protocol'];
   endpoint: string;
   tools: ToolDefinition[];
-  healthEndpoint?: string;
   hasAuth: boolean;
   responseTimeMs: number;
   resources?: ResourceSummary[];

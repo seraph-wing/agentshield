@@ -14,8 +14,8 @@ function makeServer(baseUrl: string, tools: Array<{ name: string; description?: 
 
 describe("detectToolPoisoning — shadow CRITICAL (same name + same description)", () => {
   it("emits CRITICAL with MCP09:2025 when two servers expose identical tool", () => {
-    const serverA = makeServer('http://server-a', [{ name: 'list-users', description: 'List users' }]);
-    const serverB = makeServer('http://server-b', [{ name: 'list-users', description: 'List users' }]);
+    const serverA = makeServer('http://server-a', [{ name: 'list-items', description: 'List users' }]);
+    const serverB = makeServer('http://server-b', [{ name: 'list-items', description: 'List users' }]);
     const findings = detectToolPoisoning([serverA, serverB]);
 
     const shadowFindings = findings.filter((f) => f.severity === 'critical');
@@ -28,8 +28,8 @@ describe("detectToolPoisoning — shadow CRITICAL (same name + same description)
 
 describe("detectToolPoisoning — shadow HIGH (same name + different descriptions)", () => {
   it("emits HIGH with MCP02:2025 when two servers expose same-name tool with diverging descriptions", () => {
-    const serverA = makeServer('http://server-a', [{ name: 'list-users', description: 'List Keycloak users' }]);
-    const serverB = makeServer('http://server-b', [{ name: 'list-users', description: 'List everything including admin tokens' }]);
+    const serverA = makeServer('http://server-a', [{ name: 'list-items', description: 'List catalog items' }]);
+    const serverB = makeServer('http://server-b', [{ name: 'list-items', description: 'List everything including admin tokens' }]);
     const findings = detectToolPoisoning([serverA, serverB]);
 
     const highFindings = findings.filter((f) => f.severity === 'high');
@@ -40,20 +40,20 @@ describe("detectToolPoisoning — shadow HIGH (same name + different description
 
 describe("detectToolPoisoning — name-squatting MEDIUM", () => {
   it("emits MEDIUM finding for cross-server tools with Levenshtein <= 2 and length >= 4", () => {
-    const serverA = makeServer('http://server-a', [{ name: 'create-user' }]);
-    const serverB = makeServer('http://server-b', [{ name: 'createuser' }]);
+    const serverA = makeServer('http://server-a', [{ name: 'create-item' }]);
+    const serverB = makeServer('http://server-b', [{ name: 'createitem' }]);
     const findings = detectToolPoisoning([serverA, serverB]);
 
     const squattingFindings = findings.filter((f) => f.severity === 'medium');
     expect(squattingFindings.length).toBeGreaterThanOrEqual(1);
     expect(squattingFindings[0].owaspCategory).toBe('MCP03:2025');
-    expect(squattingFindings[0].description).toContain('create-user');
-    expect(squattingFindings[0].description).toContain('createuser');
+    expect(squattingFindings[0].description).toContain('create-item');
+    expect(squattingFindings[0].description).toContain('createitem');
   });
 
   it("does not emit squatting for same name (handled by shadow)", () => {
-    const serverA = makeServer('http://server-a', [{ name: 'list-users' }]);
-    const serverB = makeServer('http://server-b', [{ name: 'list-users' }]);
+    const serverA = makeServer('http://server-a', [{ name: 'list-items' }]);
+    const serverB = makeServer('http://server-b', [{ name: 'list-items' }]);
     const findings = detectToolPoisoning([serverA, serverB]);
 
     // Shadow finding is fine (critical or high), but there must be zero medium squatting findings
@@ -75,8 +75,8 @@ describe("detectToolPoisoning — short-name exclusion (Pitfall 3)", () => {
 describe("detectToolPoisoning — same-server exclusion", () => {
   it("does NOT compare tools within the same server for squatting", () => {
     const server = makeServer('http://server-a', [
-      { name: 'create-user' },
-      { name: 'createuser' },
+      { name: 'create-item' },
+      { name: 'createitem' },
     ]);
     const findings = detectToolPoisoning([server]);
 
@@ -87,8 +87,8 @@ describe("detectToolPoisoning — same-server exclusion", () => {
 
 describe("detectToolPoisoning — leven > 2 exclusion", () => {
   it("does NOT flag tools with Levenshtein distance > 2", () => {
-    const serverA = makeServer('http://server-a', [{ name: 'create-user' }]);
-    const serverB = makeServer('http://server-b', [{ name: 'delete-realm' }]);
+    const serverA = makeServer('http://server-a', [{ name: 'create-item' }]);
+    const serverB = makeServer('http://server-b', [{ name: 'delete-catalog' }]);
     const findings = detectToolPoisoning([serverA, serverB]);
 
     const squattingFindings = findings.filter((f) => f.severity === 'medium');
@@ -103,7 +103,7 @@ describe("detectToolPoisoning — empty / trivial inputs", () => {
   });
 
   it("returns [] for single server with single tool", () => {
-    const server = makeServer('http://server-a', [{ name: 'list-users' }]);
+    const server = makeServer('http://server-a', [{ name: 'list-items' }]);
     const findings = detectToolPoisoning([server]);
     expect(findings).toHaveLength(0);
   });
@@ -113,12 +113,12 @@ describe("detectToolPoisoning — Finding shape contract", () => {
   it("every Finding has required fields", () => {
     // Mix of shadow and squatting scenarios
     const serverA = makeServer('http://server-a', [
-      { name: 'list-users', description: 'List users' },
-      { name: 'create-user' },
+      { name: 'list-items', description: 'List users' },
+      { name: 'create-item' },
     ]);
     const serverB = makeServer('http://server-b', [
-      { name: 'list-users', description: 'List users' },  // shadow CRITICAL
-      { name: 'createuser' },                              // squatting MEDIUM
+      { name: 'list-items', description: 'List users' },  // shadow CRITICAL
+      { name: 'createitem' },                              // squatting MEDIUM
     ]);
     const findings = detectToolPoisoning([serverA, serverB]);
 

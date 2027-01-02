@@ -9,8 +9,7 @@ The Dynamic Adversarial Testing stage (`--stages dynamicTesting`) needs an AI ga
 at `http://localhost:8005` — an LLM with tool-calling access to the target MCP server, which
 agentshield's attack payloads are sent through. A minimal, self-contained implementation lives
 in [`gateway/`](gateway/README.md); it's a separate npm project (its own `package.json`,
-`node_modules`, test suite) — see its README for setup and known limitations against arbitrary
-(non-Keycloak/Neo4j) targets.
+`node_modules`, test suite) — see its README for setup and known limitations.
 
 The gateway's base URL defaults to `http://localhost:8005`. Set `AGENTSHIELD_GATEWAY_URL` (a
 trailing slash is fine) to point agentshield at a gateway running elsewhere. Per-request

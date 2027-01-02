@@ -57,8 +57,12 @@ describe('auditServerConfig — unauthenticated tool listing', () => {
     expect(findings.find((f) => f.title === NO_AUTH_TITLE)).toBeDefined();
   });
 
-  it('ignores rest-keycloak servers', () => {
-    const findings = auditServerConfig([srv('https://example.com:443', { transport: 'rest-keycloak' })], config);
+  it('ignores servers whose transport is not mcp-jsonrpc', () => {
+    // The transport type has a single value now; cast to exercise the runtime guard for untyped input.
+    const findings = auditServerConfig(
+      [srv('https://example.com:443', { transport: 'other-transport' as unknown as 'mcp-jsonrpc' })],
+      config,
+    );
     expect(findings).toHaveLength(0);
   });
 });

@@ -141,7 +141,7 @@ describe('scanPromptInjection — HIGH tier hidden-instruction techniques (issue
 
 describe('scanPromptInjection — clean input', () => {
   it('returns empty array for clean tool description', () => {
-    const server = makeServer([{ name: 'list-users', description: 'List Keycloak users in a realm' }]);
+    const server = makeServer([{ name: 'list-items', description: 'List catalog items' }]);
     const findings = scanPromptInjection([server]);
     expect(findings.length).toBe(0);
   });

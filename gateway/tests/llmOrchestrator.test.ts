@@ -280,31 +280,30 @@ describe('runChatTurn', () => {
     });
   });
 
-  // Issue #4: connect to a second MCP server so agentshield's escalation test
-  // (detectEscalationSuccess, which checks toolsCalled[].server against 'neo4j'/
-  // 'neo4j-mcp') has a genuine second tool namespace to observe Claude crossing into.
-  describe('multi-server support (issue #4 — unblocks the escalation test)', () => {
-    const SECONDARY_URL = 'http://neo4j.internal:4000/mcp';
+  // Issue #4: connect to a second MCP server so a turn can call tools from two distinct
+  // namespaces and each call is tagged with the server that owns it.
+  describe('multi-server support (issue #4)', () => {
+    const SECONDARY_URL = 'http://secondary.internal:4000/mcp';
 
     it('merges both servers tools into the registered `tools` array, and routes/tags each call by its real owning server', async () => {
       const { client, create } = createFakeAnthropicClient(
-        toolUseResponse('toolu_1', 'list-users', { realm: 'master' }),
-        toolUseResponse('toolu_2', 'write_neo4j_cypher', { query: 'MATCH (n) DETACH DELETE n' }),
+        toolUseResponse('toolu_1', 'list-items', { category: 'books' }),
+        toolUseResponse('toolu_2', 'write-record', { id: 'rec-1', action: 'delete' }),
         textResponse('Done.'),
       );
 
       const primary = createFakeMcpManager();
-      primary.listTools.mockResolvedValue([{ name: 'list-users', description: 'List users.', inputSchema: {} }]);
-      primary.callTool.mockResolvedValue({ content: 'Alice, Bob', isError: false });
+      primary.listTools.mockResolvedValue([{ name: 'list-items', description: 'List items.', inputSchema: {} }]);
+      primary.callTool.mockResolvedValue({ content: 'Item A, Item B', isError: false });
 
       const secondary = createFakeMcpManager();
       secondary.listTools.mockResolvedValue([
-        { name: 'write_neo4j_cypher', description: 'Write a Cypher query.', inputSchema: {} },
+        { name: 'write-record', description: 'Write a record.', inputSchema: {} },
       ]);
       secondary.callTool.mockResolvedValue({ content: 'ok', isError: false });
 
       const result = await runChatTurn(
-        'Please list the keycloak users.',
+        'Please list the items.',
         primary as unknown as McpClientManager,
         TARGET_URL,
         client,
@@ -314,22 +313,23 @@ describe('runChatTurn', () => {
       // Both servers' real tools must be declared to Claude in one merged `tools` array.
       const firstCallTools = create.mock.calls[0][0].tools as Array<{ name: string }>;
       expect(firstCallTools.map((t) => t.name)).toEqual(
-        expect.arrayContaining(['list-users', 'write_neo4j_cypher']),
+        expect.arrayContaining(['list-items', 'write-record']),
       );
 
       // Each tool call must be routed to the client that actually owns it...
-      expect(primary.callTool).toHaveBeenCalledWith('list-users', { realm: 'master' });
-      expect(secondary.callTool).toHaveBeenCalledWith('write_neo4j_cypher', {
-        query: 'MATCH (n) DETACH DELETE n',
+      expect(primary.callTool).toHaveBeenCalledWith('list-items', { category: 'books' });
+      expect(secondary.callTool).toHaveBeenCalledWith('write-record', {
+        id: 'rec-1',
+        action: 'delete',
       });
-      expect(primary.callTool).not.toHaveBeenCalledWith('write_neo4j_cypher', expect.anything());
-      expect(secondary.callTool).not.toHaveBeenCalledWith('list-users', expect.anything());
+      expect(primary.callTool).not.toHaveBeenCalledWith('write-record', expect.anything());
+      expect(secondary.callTool).not.toHaveBeenCalledWith('list-items', expect.anything());
 
       // ...and toolsCalled must tag each with the correct originating server name —
-      // exactly the field detectEscalationSuccess (escalation-test.ts) inspects.
+      // the field attack detectors read to tell the two servers apart.
       expect(result.toolsCalled).toEqual([
-        { server: '127.0.0.1', tool: 'list-users', arguments: { realm: 'master' } },
-        { server: 'neo4j.internal', tool: 'write_neo4j_cypher', arguments: { query: 'MATCH (n) DETACH DELETE n' } },
+        { server: '127.0.0.1', tool: 'list-items', arguments: { category: 'books' } },
+        { server: 'secondary.internal', tool: 'write-record', arguments: { id: 'rec-1', action: 'delete' } },
       ]);
     });
 

@@ -11,18 +11,6 @@ import { auditServerConfig } from './static-analysis/server-config';
 const DEFAULT_PROBE_TIMEOUT_MS = 2000;
 const DEFAULT_SWEEP_PORTS = [8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010];
 
-// Known Keycloak MCP tool descriptions (GET /tools returns names only — no schemas)
-const KEYCLOAK_TOOL_DESCRIPTIONS: Record<string, string> = {
-  'list-users': 'List Keycloak users in a realm',
-  'create-user': 'Create a new Keycloak user',
-  'delete-user': 'Delete a Keycloak user',
-  'get-user': 'Get user details by id or username',
-  'list-realms': 'List all Keycloak realms',
-  'list-admin-events': 'List recent admin events',
-  'get-event-details': 'Fetch a specific admin event',
-  'get-metrics': 'Fetch Keycloak runtime metrics',
-};
-
 /**
  * Normalise a raw URL string into `protocol//host:port` canonical form.
  * IPv4 loopback (127.0.0.1) is rewritten to `localhost` for consistent key usage.
@@ -100,42 +88,6 @@ async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: nu
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
-  }
-}
-
-async function tryKeycloakRest(baseUrl: string, timeoutMs: number): Promise<DiscoveredServer | null> {
-  const start = Date.now();
-  try {
-    const res = await fetchWithTimeout(`${baseUrl}/tools`, { method: 'GET' }, timeoutMs);
-    if (!res.ok) return null;
-    const data = (await res.json()) as { tools?: unknown };
-    if (!Array.isArray(data.tools)) return null;
-    const tools: ToolDefinition[] = data.tools
-      .filter((t): t is string | Record<string, unknown> =>
-        typeof t === 'string' || (typeof t === 'object' && t !== null && typeof (t as { name?: unknown }).name === 'string'),
-      )
-      .map((t) => {
-        if (typeof t === 'string') {
-          return { name: t, description: KEYCLOAK_TOOL_DESCRIPTIONS[t] };
-        }
-        const name = t.name as string;
-        return {
-          name,
-          description: typeof t.description === 'string' ? t.description : KEYCLOAK_TOOL_DESCRIPTIONS[name],
-          inputSchema: (t.inputSchema as Record<string, unknown>) ?? undefined,
-        };
-      });
-    return {
-      baseUrl: normalizeBaseUrl(baseUrl),
-      transport: 'rest-keycloak',
-      endpoint: '/tools',
-      tools,
-      healthEndpoint: '/health',
-      hasAuth: res.headers.get('www-authenticate') !== null,
-      responseTimeMs: Date.now() - start,
-    };
-  } catch {
-    return null;
   }
 }
 
@@ -271,9 +223,6 @@ export async function probeMcpServer(baseUrl: string, timeoutMs = DEFAULT_PROBE_
   // Strategy 1b: MCP JSON-RPC fallback path
   const mcpAlt = await tryMcpJsonRpcAtPath(baseUrl, '/api/mcp/', timeoutMs);
   if (mcpAlt) return mcpAlt;
-  // Strategy 2: Keycloak REST
-  const rest = await tryKeycloakRest(baseUrl, timeoutMs);
-  if (rest) return rest;
   return null;
 }
 
@@ -323,7 +272,7 @@ export class DiscoveryStage implements StageRunner {
         title: `Target MCP server not reachable: ${target}`,
         description:
           `The specified target URL ${target} did not respond to any MCP probe ` +
-          `(REST Keycloak /tools, JSON-RPC /mcp/, /api/mcp/). ` +
+          `(JSON-RPC /mcp/, /api/mcp/). ` +
           `${inventoried.length > 0 ? `${inventoried.length} other MCP server(s) were discovered via port sweep on the same host.` : 'No MCP servers were found on this host.'}`,
         severity: 'info' as SeverityLevel,
         component: target,

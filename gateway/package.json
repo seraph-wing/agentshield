@@ -1,7 +1,7 @@
 {
   "name": "mcp-ai-gateway",
   "version": "0.1.0",
-  "description": "Standalone clean-room replacement for the IKAS AI Gateway contract consumed by agentshield's Dynamic Adversarial Testing stage.",
+  "description": "AgentShield's test gateway: connects a Claude model to a target MCP server and serves the HTTP API that AgentShield's dynamic testing stage calls.",
   "private": true,
   "type": "module",
   "main": "dist/server.js",

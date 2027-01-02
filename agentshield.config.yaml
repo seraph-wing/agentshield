@@ -1,8 +1,17 @@
-target: http://localhost:8001
+# Example AgentShield config for scanning one MCP server.
+# Usage: agentshield scan -c agentshield.config.yaml
+
+# URL of the MCP server to scan. Replace the placeholder with your server.
+target: http://localhost:3000
+
+# Servers you have approved. Any other MCP server found on the same host is reported as shadow.
 allowedServers:
-  - http://localhost:8001
-  - http://localhost:8002
+  - http://localhost:3000
+
+# Directory where reports are written.
 outputDir: ./agentshield-output
+
+# Stages to run, in order. Remove any you do not need.
 stages:
   - discovery
   - staticAnalysis

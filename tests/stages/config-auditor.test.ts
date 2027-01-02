@@ -46,7 +46,7 @@ describe("auditConfigFiles — credential entropy (D-11)", () => {
   it('does NOT flag low-entropy placeholder value (admin/password)', () => {
     writeFileSync(
       join(scanRoot, '.env'),
-      'KEYCLOAK_ADMIN_PASSWORD=admin\nNEO4J_PASSWORD=password\n',
+      'SERVICE_ADMIN_PASSWORD=admin\nDB_PASSWORD=password\n',
     );
     const findings = auditConfigFiles(makeConfig({ configPaths: [join(scanRoot, '**/*.env')] }));
     const credFindings = findings.filter((f) => f.severity === 'high');
@@ -113,13 +113,13 @@ describe("auditConfigFiles — docker-compose env formats (Pitfall 6)", () => {
       'services:',
       '  app:',
       '    environment:',
-      `      - KEYCLOAK_ADMIN_PASSWORD=${HIGH_ENTROPY_DC}`,
+      `      - SERVICE_ADMIN_PASSWORD=${HIGH_ENTROPY_DC}`,
     ].join('\n');
     writeFileSync(join(scanRoot, 'docker-compose.dev.yml'), yaml);
     const findings = auditConfigFiles(
       makeConfig({ configPaths: [join(scanRoot, '**/*.yml')] }),
     );
-    const credFinding = findings.find((f) => f.title.includes('KEYCLOAK_ADMIN_PASSWORD'));
+    const credFinding = findings.find((f) => f.title.includes('SERVICE_ADMIN_PASSWORD'));
     expect(credFinding).toBeDefined();
     expect(credFinding!.severity).toBe('high');
   });
@@ -129,13 +129,13 @@ describe("auditConfigFiles — docker-compose env formats (Pitfall 6)", () => {
       'services:',
       '  app:',
       '    environment:',
-      `      KEYCLOAK_ADMIN_PASSWORD: ${HIGH_ENTROPY_DC}`,
+      `      SERVICE_ADMIN_PASSWORD: ${HIGH_ENTROPY_DC}`,
     ].join('\n');
     writeFileSync(join(scanRoot, 'docker-compose.dev.yml'), yaml);
     const findings = auditConfigFiles(
       makeConfig({ configPaths: [join(scanRoot, '**/*.yml')] }),
     );
-    const credFinding = findings.find((f) => f.title.includes('KEYCLOAK_ADMIN_PASSWORD'));
+    const credFinding = findings.find((f) => f.title.includes('SERVICE_ADMIN_PASSWORD'));
     expect(credFinding).toBeDefined();
     expect(credFinding!.severity).toBe('high');
   });
