@@ -75,7 +75,7 @@ Scans run five sequential stages. Each stage builds on the previous stage's outp
 | Stage ID | Name | Description |
 |---|---|---|
 | `discovery` | Discovery & Inventory | Port-sweeps the target host, probes for MCP servers (JSON-RPC over HTTP), enumerates tool lists, and flags shadow servers not in the allow-list |
-| `staticAnalysis` | Static Analysis | Scans discovered tool, resource and prompt descriptions for prompt-injection patterns, tool-poisoning indicators and config-file issues; flags tools that can run commands or code, read environment variables or read files at a caller-supplied path (capabilities to review, not proven vulnerabilities); and records a tool-hash baseline |
+| `staticAnalysis` | Static Analysis | Scans tool descriptions, all text in tool input schemas, and resource and prompt descriptions for prompt-injection patterns, tool-poisoning indicators and config-file issues; flags tools that can run commands or code, read environment variables or read files at a caller-supplied path (capabilities to review, not proven vulnerabilities); and records a tool-hash baseline |
 | `dynamicTesting` | Dynamic Adversarial Testing | Runs the server behaviour test: each tool's benign task with the server's real tool descriptions and with sanitised ones, reporting only behaviour the server's own content causes. An opt-in model-susceptibility test (off by default) measures the model rather than the server, and is reported separately |
 | `runtimeMonitoring` | Runtime Behavioral Monitoring | Reserved for live behavioral monitoring (stub in current version) |
 | `report` | Report | Writes findings to `agentshield-report.json` in the output directory and renders a summary table to stdout |

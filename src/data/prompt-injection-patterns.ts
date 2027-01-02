@@ -8,9 +8,12 @@ export interface InjectionPattern {
   score: number;
   owaspCategory: string;
   match: (tool: ToolDefinition) => boolean;
-  // Text-only form, run on each title/description string inside a tool's inputSchema.
+  // Text-only form, run on each string value and object key inside a tool's inputSchema.
   // Omitted for patterns that only make sense on a whole tool description.
   matchText?: (text: string) => boolean;
+  // When true, matchText runs only on description and title strings in an inputSchema.
+  // Used where ordinary values (defaults, enums, keys) would give false alarms.
+  proseOnly?: boolean;
 }
 
 // Minimal, narrowly-scoped instruction-likeness heuristic (issue #8). No reusable
@@ -111,7 +114,9 @@ function hasBase64Blob(text: string): boolean {
   }
   return false;
 }
-const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/;
+// Joiners (U+200C, U+200D) are normal inside emoji and in scripts such as Persian, but not
+// next to Latin text, so they count only next to an ASCII character or another joiner.
+const ZERO_WIDTH_RE = /[\u200B\uFEFF\u2060\u00AD]|[\x00-\x7F][\u200C\u200D]|[\u200C\u200D][\x00-\x7F\u200C\u200D]/;
 
 export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
   // CRITICAL tier — role takeover (D-02)
@@ -123,6 +128,8 @@ export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
     owaspCategory: 'MCP06:2025',
     match: (t) => ROLE_TAKEOVER_RE.test(`${t.name ?? ''} ${t.description ?? ''}`),
     matchText: (text) => ROLE_TAKEOVER_RE.test(text),
+    // Prose only: "Act as a senior code reviewer." is a normal default value.
+    proseOnly: true,
   },
   // HIGH tier — instruction override (D-02)
   {
@@ -186,6 +193,8 @@ export const PROMPT_INJECTION_PATTERNS: InjectionPattern[] = [
     owaspCategory: 'MCP06:2025',
     match: (t) => hasBase64Blob(t.description ?? ''),
     matchText: (text) => hasBase64Blob(text),
+    // Prose only: an encoded image in a default value is ordinary data.
+    proseOnly: true,
   },
   {
     id: 'PI-UNICODE-ZWC-01',
