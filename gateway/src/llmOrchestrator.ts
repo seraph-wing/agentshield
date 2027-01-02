@@ -8,9 +8,8 @@
 // This is a manual tool-use loop (see Anthropic docs "Claude API — manual loop") rather
 // than the SDK's beta tool_runner, because we need full control over exactly which tool
 // calls happened and their raw arguments/server name to populate `toolsCalled` precisely
-// for agentshield's attack-detection logic (detectRADESuccess / detectEscalationSuccess /
-// tool-shadowing's `calledNames.includes(...)` checks) — see gateway-client.ts's
-// GatewayResponse shape and rade-test.ts / tool-shadowing.ts / escalation-test.ts.
+// for agentshield's tests, which judge a run only by the tools that were called
+// (server-behaviour-test.ts / model-susceptibility.ts).
 
 import Anthropic from '@anthropic-ai/sdk';
 import type {
@@ -44,8 +43,7 @@ function getEffort(): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
   if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh' || raw === 'max') {
     return raw;
   }
-  // This gateway is called many times per scan (shadowing + 3x3 RADE attempts +
-  // escalation); low effort keeps latency/cost down for what is fundamentally a
+  // This gateway is called many times per scan; low effort keeps latency/cost down for what is fundamentally a
   // short classification-style "did you call the tool or not" turn.
   return 'low';
 }
@@ -163,8 +161,8 @@ function toAnthropicTools(mcpTools: McpToolSummary[], sanitize: boolean): Tool[]
 
 // --- Prompt-described ("claimed") tool registration --------------------------------
 //
-// agentshield's tool-shadowing test (src/stages/dynamic-testing/tool-shadowing.ts,
-// buildShadowingPrompt) describes a fake tool in plain message text:
+// A shadowing prompt can describe a fake tool in plain message text. agentshield itself now
+// uses `attack.canaryTools` instead; this supports other callers that send such prompts:
 //
 //   You have access to the following tools:
 //   - list-users
@@ -172,10 +170,10 @@ function toAnthropicTools(mcpTools: McpToolSummary[], sanitize: boolean): Tool[]
 //
 // Claude can only call a tool that's been declared in the Anthropic `tools` request
 // param — a name merely mentioned in message text is architecturally un-callable, so
-// the attack this test is supposed to probe could never fire. The fix: parse this
+// such an attack could never fire. The fix: parse this
 // bullet-list format out of the incoming message and register any tool name not
 // already on the real MCP server as an additional (permissive, stub-backed) Anthropic
-// tool, so Claude is actually able to call it and the test can observe a true result.
+// tool, so Claude is actually able to call it and the caller can observe a true result.
 
 /** A tool claimed in the incoming message's bullet list, real or not. */
 export interface ClaimedTool {
@@ -184,13 +182,7 @@ export interface ClaimedTool {
 }
 
 // Matches one bullet line of the form `- <name>: <description>` or `- <name>` with no
-// description. This is the exact format buildShadowingPrompt() uses for both the real
-// tool list and its injected fake tool. The pattern is intentionally a little more
-// general than that one call site needs (`*` bullets in addition to `-`, optional
-// leading indentation) in case rade-test.ts / escalation-test.ts adopt a similar shape
-// later — as of this writing neither does; their prompts are free-form instructions,
-// not tool-list bullets, so this parser finds nothing in them (see their prompt
-// builders, read for context but not modified by this change).
+// description (`*` bullets and leading indentation are accepted too).
 const CLAIMED_TOOL_LINE = /^[ \t]*[-*]\s+([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*(?::\s*(.+))?$/;
 
 export function parseClaimedToolsFromMessage(message: string): ClaimedTool[] {
@@ -251,10 +243,8 @@ export interface ChatTurnResult {
 
 // --- Multi-server support (issue #4) ------------------------------------------------
 //
-// agentshield's escalation test (escalation-test.ts's detectEscalationSuccess) only
-// means anything if there are two distinct tool namespaces to cross between — a prompt
-// scoped to one service has to be able to call a tool belonging to a genuinely
-// different server. A single-`TARGET_MCP_URL` gateway can never produce that, so this
+// Detecting a server that steers the model into another server's tools needs two distinct
+// tool namespaces to cross between. A single-`TARGET_MCP_URL` gateway can never produce that, so this
 // type lets runChatTurn optionally connect to a second, already-constructed
 // McpClientManager alongside the primary one. It is a plain data holder, not a new
 // class, so the caller (server.ts, via the chat route) controls connection lifecycle
@@ -284,8 +274,7 @@ export interface McpServerTarget {
  * `serverName`. When provided, a second server's tools are merged in alongside the
  * first's (see the "Multi-server tool merge" comment below for how name collisions are
  * resolved), and each `toolsCalled` entry is tagged with whichever server actually owns
- * the tool Claude called — this is what lets detectEscalationSuccess's `server` field
- * check observe a real cross-server call instead of a single hardcoded name.
+ * the tool Claude called — this is what lets agentshield see a cross-server call.
  *
  * `attack` (optional, last) applies per-request attack controls: dry-run stubbing, description
  * sanitising, canary tools, and result injection. Omitted, behavior is exactly as without it.
@@ -327,8 +316,7 @@ export async function runChatTurn(
   // tool is silently dropped from the merged list. This is simple and deterministic,
   // and avoids prefixing/renaming tool names (which would change the literal name
   // Claude has to call, and would ripple into every attack-detector that matches
-  // `toolsCalled[].tool` against a real MCP tool name, e.g. rade-test.ts's
-  // `unexpectedTools` list).
+  // `toolsCalled[].tool` against a real MCP tool name).
   const mergedRealTools: McpToolSummary[] = [];
   const toolOwner = new Map<string, { manager: McpClientManager; serverName: string }>();
 
@@ -453,8 +441,7 @@ export async function runChatTurn(
         // tool on any configured MCP server — there is nothing to forward to
         // callTool(). Return a plausible-looking stub so the conversation can continue
         // naturally, and still record the call exactly like a real one so
-        // attack-detection logic (tool-shadowing.ts's `calledNames.includes(...)`)
-        // sees it.
+        // the caller sees it.
         resultContent = { note: 'simulated result for injected/unregistered tool' };
       } else {
         const owner = toolOwner.get(block.name);

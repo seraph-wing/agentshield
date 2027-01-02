@@ -12,9 +12,8 @@ import { runChatTurn, hasAnthropicCredentials } from './llmOrchestrator.js';
 
 const PORT = Number.parseInt(process.env.PORT ?? '8005', 10);
 const TARGET_MCP_URL = process.env.TARGET_MCP_URL ?? 'http://127.0.0.1:3000/mcp';
-// Optional second target (issue #4) — unblocks agentshield's cross-server escalation
-// test, which needs two distinct tool namespaces to detect a confused-deputy call from
-// one into the other. Left unset, the gateway behaves exactly as it did before this
+// Optional second target (issue #4) — gives agentshield two distinct tool namespaces, so
+// it can detect a confused-deputy call from one server into the other. Left unset, the gateway behaves exactly as it did before this
 // env var existed (see README.md's Configuration table).
 const SECONDARY_MCP_URL = process.env.SECONDARY_MCP_URL?.trim() || undefined;
 

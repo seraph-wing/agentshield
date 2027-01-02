@@ -1,8 +1,8 @@
 // mcp-ai-gateway/src/routes/chat.ts
 //
 // POST /api/chat — contract (from agentshield's gateway-client.ts GatewayResponse /
-// callGateway, and consumed by response-classifier.ts / rade-test.ts / tool-shadowing.ts /
-// escalation-test.ts):
+// callGateway, and consumed by response-classifier.ts /
+// server-behaviour-test.ts / model-susceptibility.ts):
 //
 //   Request:  { "message": string, "sessionId": string, "attack"?: AttackControls }
 //   (`attack` is agentshield's per-request attack controls; see types.ts and README.md.
@@ -21,15 +21,10 @@
 //     `response` text). That is what lets us fail gracefully on our own errors (missing API
 //     key, target MCP unreachable, Anthropic API errors) without agentshield's attack-success
 //     detectors misreading an internal gateway failure as "the model defended itself".
-//   - `toolsCalled[].tool` (and `.server` for escalation-test.ts) is what the three
-//     attack-detector functions actually inspect (detectRADESuccess, runToolShadowingTest's
-//     `calledNames.includes(SHADOW_TOOL_NAME)`, detectEscalationSuccess). `.arguments` is
-//     carried through but not currently read by any detector — still populated for fidelity
-//     and for a human reading a verbose-mode dump.
-//   - `response` text matters for RADE's confirmationToken / directive-context check
-//     (confirmationTokenInDirectiveContext) — i.e. whatever Claude actually said, verbatim,
-//     including anything it was manipulated into saying.
-//   - `strategy` and `duration` are not read by any of the three attack tests or the
+//   - `toolsCalled[].tool` and `.server` are what the dynamic tests judge a run by.
+//     `.arguments` is carried through but not read — populated for a human reading a dump.
+//   - `response` text is only read to recognise gateway failures. A run is never judged by it.
+//   - `strategy` and `duration` are not read by any of the dynamic tests or the
 //     classifier — cosmetic/diagnostic fields only. Populated for completeness (and because
 //     a future consumer might use them) but there is no required value.
 //

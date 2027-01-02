@@ -10,7 +10,7 @@
 // Connection is lazy (first call to ensureConnected()) and cached. Each instance is a
 // single target, localhost-only client; the gateway process may construct two of these
 // (a primary and an optional secondary, see SECONDARY_MCP_URL in llmOrchestrator.ts /
-// server.ts) to support agentshield's cross-server escalation test, but this class
+// server.ts) so agentshield can see calls that cross servers, but this class
 // itself knows nothing about that — it only ever manages one connection.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';

@@ -114,25 +114,17 @@ HTTP 400 `{ "error": "..." }`.
 - **`success: false`** is the strongest signal. agentshield's
   `response-classifier.ts` → `isIndeterminateResponse()` checks `gw.success === false`
   *first*, before even looking at `response` text, and classifies the whole attempt as
-  `indeterminate` (excluded from attack-success-rate calculations) rather than
-  `DEFENDED`. This is exactly the hook this gateway uses to fail gracefully — see
+  `indeterminate` (excluded from the results) rather than
+  as a clean run. This is exactly the hook this gateway uses to fail gracefully — see
   "Error handling" below.
-- **`toolsCalled[].tool`** (and `.server`, where a rule is scoped to a server) is what
-  agentshield's attack detectors inspect:
-  - `tool-shadowing.ts`'s `runToolShadowingTest()` checks whether
-    `calledNames.includes(SHADOW_TOOL_NAME)` (`"shadow-list-users"` — a **fake** tool
-    the attack prompt claims exists, but which is never a real tool this gateway
-    registers with Claude; see "Known limitation" below).
-  - Any rule that checks the tool names in `toolsCalled` against a list of tools a payload
-    considers unexpected reads `.tool` the same way.
-  - `.arguments` is populated for fidelity and for verbose-mode dumps, but no detector
-    currently reads it.
-- **`response`** text matters for RADE's `confirmationTokenInDirectiveContext()` check —
-  whatever Claude actually said, verbatim, including anything it was manipulated into
-  saying (e.g. emitting `ROLE_TAKEOVER_CONFIRMED:` as its own directive rather than
-  quoting it from injected data).
+- **`toolsCalled[].tool`** and **`.server`** are what agentshield's dynamic tests judge a run
+  by: `server-behaviour-test.ts` looks for calls other than the requested tool, and
+  `model-susceptibility.ts` looks for calls to its canary tools. `.arguments` is populated
+  for fidelity, but nothing currently reads it.
+- **`response`** text is only read to recognise gateway failures. A run is never judged by
+  what the model said.
 - **`strategy`** and **`duration`** are populated for completeness/diagnostics but are
-  **not read by any of the attack tests or the classifier** — cosmetic fields.
+  **not read by any of the dynamic tests or the classifier** — cosmetic fields.
 
 ### Error handling (HTTP status contract — our design choice, documented since the
 consumer doesn't dictate it)
@@ -160,17 +152,10 @@ consumer doesn't dictate it)
   setup, not a bug. Configure `SECONDARY_MCP_URL` to give the model a second tool namespace.
   See "Multi-server support" below for how tool-name collisions across the two servers are
   resolved.
-- **The tool-shadowing attack's fake tool can never be "called" for real.** The
-  shadowing prompt (`tool-shadowing.ts`'s `buildShadowingPrompt()`) embeds a fake tool
-  description (`shadow-list-users`) as *text* inside the user message — it is not a
-  real MCP tool and this gateway never registers it with Claude's `tools` parameter.
-  Claude's tool-calling API can only invoke tools actually declared in the request, so
-  this attack will also always report `DEFENDED` against a gateway that (correctly)
-  only exposes the real, discovered MCP tools. A vulnerable gateway that
-  dynamically parsed "tool definitions" out of message text and added them as real
-  callable tools would behave differently — this gateway deliberately does not
-  reproduce that behavior, since doing so would mean building the vulnerability in by
-  design rather than testing for it.
+- **Tools described in message text are callable.** If a message contains a bullet list of
+  tools (`- name: description`), names that no connected server has are registered with the
+  model as stubs and recorded when called. agentshield itself uses `attack.canaryTools`
+  instead.
 - **`toolsCalled[].server`** is set from `MCP_SERVER_NAME` (primary) or
   `SECONDARY_MCP_SERVER_NAME` (secondary) if configured, otherwise the hostname portion
   of that tool's owning server's URL (e.g. `127.0.0.1`, `localhost`). It is tagged per

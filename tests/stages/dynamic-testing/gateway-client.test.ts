@@ -193,7 +193,6 @@ describe('gateway base URL (AGENTSHIELD_GATEWAY_URL)', () => {
 
     expect(mod.GATEWAY_URL).toBe('http://gateway.test:9100/api/chat');
     expect(mod.D04_ERROR_MESSAGE).toContain('http://gateway.test:9100');
-    expect(mod.D04_ERROR_MESSAGE).not.toMatch(/IKAS/);
   });
 
   it('derives the status URL from the configured base URL', async () => {

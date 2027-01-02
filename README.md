@@ -28,11 +28,11 @@ npm install
 
 ```bash
 # Run a security scan against a target MCP server
-npm run scan -- http://localhost:8001
+npm run scan -- http://localhost:3000
 
 # Or after building
 npm run build
-agentshield scan http://localhost:8001
+agentshield scan http://localhost:3000
 ```
 
 ## Usage
@@ -57,13 +57,13 @@ agentshield scan <target> [options]
 **Example — run only discovery and static analysis:**
 
 ```bash
-agentshield scan http://localhost:8001 --stages discovery,staticAnalysis
+agentshield scan http://localhost:3000 --stages discovery,staticAnalysis
 ```
 
 **Example — use a custom config and output directory:**
 
 ```bash
-agentshield scan http://localhost:8001 --config ./my-config.yaml --output-dir ./reports
+agentshield scan http://localhost:3000 --config ./my-config.yaml --output-dir ./reports
 ```
 
 ## Scan Stages
@@ -72,7 +72,7 @@ Scans run five sequential stages. Each stage builds on the previous stage's outp
 
 | Stage ID | Name | Description |
 |---|---|---|
-| `discovery` | Discovery & Inventory | Port-sweeps the target host, probes for MCP servers (JSON-RPC and REST), enumerates tool lists, and flags shadow servers not in the allow-list |
+| `discovery` | Discovery & Inventory | Port-sweeps the target host, probes for MCP servers (JSON-RPC over HTTP), enumerates tool lists, and flags shadow servers not in the allow-list |
 | `staticAnalysis` | Static Analysis | Scans discovered tool, resource and prompt descriptions for prompt-injection patterns, tool-poisoning indicators and config-file issues; flags tools that can run commands or code, read environment variables or read files at a caller-supplied path (capabilities to review, not proven vulnerabilities); and records a tool-hash baseline |
 | `dynamicTesting` | Dynamic Adversarial Testing | Runs the server behaviour test: each tool's benign task with the server's real tool descriptions and with sanitised ones, reporting only behaviour the server's own content causes. An opt-in model-susceptibility test (off by default) measures the model rather than the server, and is reported separately |
 | `runtimeMonitoring` | Runtime Behavioral Monitoring | Reserved for live behavioral monitoring (stub in current version) |
@@ -89,10 +89,9 @@ Scans run five sequential stages. Each stage builds on the previous stage's outp
 Create or edit `agentshield.config.yaml` in the project directory:
 
 ```yaml
-target: http://localhost:8001
+target: http://localhost:3000
 allowedServers:
-  - http://localhost:8001
-  - http://localhost:8002
+  - http://localhost:3000
 outputDir: ./agentshield-output
 stages:
   - discovery
